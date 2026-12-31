@@ -8,7 +8,7 @@ info:
 
 
     Lifecycle: call a paid URL (/p/{slug}) without payment, receive 402 with a PAYMENT-REQUIRED header and JSON body, pay,
-    repeat the call with ONE payment header (PAYMENT-SIGNATURE, X-K402-Payment, X-KasGate-Prepaid, X-KasGate-Trial or X-KasGate-Channel-Voucher),
+    repeat the call with ONE payment header (PAYMENT-SIGNATURE or its alias X-PAYMENT, X-K402-Payment, X-KasGate-Prepaid, X-KasGate-Trial or X-KasGate-Channel-Voucher),
     receive the upstream response plus a PAYMENT-RESPONSE and a signed kasgate-receipt-v1 (verify with the receipt_signing_pubkeys
     published by the catalog).
 
@@ -30,7 +30,7 @@ tags:
 - name: proxy
   description: 'The HTTP 402 lifecycle. Without a payment header the gateway answers 402 with a fresh PAYMENT-REQUIRED challenge
     and a 402 JSON body listing every way to pay (kaspa-exact-v1, k402 kaspa-utxo, kaspa-exact-v2 ''exact'', prepaid, channel).
-    Pay with exactly ONE of PAYMENT-SIGNATURE (kaspa-exact-v1 or kaspa-exact-v2), X-K402-Payment (''kaspa-utxo <txid> <payment_id>''),
+    Pay with exactly ONE of PAYMENT-SIGNATURE (kaspa-exact-v1 or kaspa-exact-v2; X-PAYMENT is an alias of it, and sending both returns 400 invalid_payment_header), X-K402-Payment (''kaspa-utxo <txid> <payment_id>''),
     X-KasGate-Prepaid, X-KasGate-Trial or X-KasGate-Channel-Voucher; combining them is refused with 402 invalid_payment_header.
     On success the upstream response is relayed with its own status and body plus PAYMENT-RESPONSE and receipt headers (a
     paid response may also carry X-KasGate-Response-Hash and a signed kasgate-receipt-v1). Allowed methods are configured
@@ -173,6 +173,7 @@ paths:
       security:
       - {}
       - PaymentSignature: []
+      - XPayment: []
       - K402Payment: []
       - PrepaidDebit: []
       - TrialCall: []
@@ -234,6 +235,7 @@ paths:
       security:
       - {}
       - PaymentSignature: []
+      - XPayment: []
       - K402Payment: []
       - PrepaidDebit: []
       - TrialCall: []
@@ -306,6 +308,7 @@ paths:
       security:
       - {}
       - PaymentSignature: []
+      - XPayment: []
       - K402Payment: []
       - PrepaidDebit: []
       - TrialCall: []
@@ -378,6 +381,7 @@ paths:
       security:
       - {}
       - PaymentSignature: []
+      - XPayment: []
       - K402Payment: []
       - PrepaidDebit: []
       - TrialCall: []
@@ -450,6 +454,7 @@ paths:
       security:
       - {}
       - PaymentSignature: []
+      - XPayment: []
       - K402Payment: []
       - PrepaidDebit: []
       - TrialCall: []
@@ -522,6 +527,7 @@ paths:
       security:
       - {}
       - PaymentSignature: []
+      - XPayment: []
       - K402Payment: []
       - PrepaidDebit: []
       - TrialCall: []
@@ -583,6 +589,7 @@ paths:
       security:
       - {}
       - PaymentSignature: []
+      - XPayment: []
       - K402Payment: []
       - PrepaidDebit: []
       - TrialCall: []
@@ -645,6 +652,7 @@ paths:
       security:
       - {}
       - PaymentSignature: []
+      - XPayment: []
       - K402Payment: []
       - PrepaidDebit: []
       - TrialCall: []
@@ -707,6 +715,7 @@ paths:
       security:
       - {}
       - PaymentSignature: []
+      - XPayment: []
       - K402Payment: []
       - PrepaidDebit: []
       - TrialCall: []
@@ -780,6 +789,7 @@ paths:
       security:
       - {}
       - PaymentSignature: []
+      - XPayment: []
       - K402Payment: []
       - PrepaidDebit: []
       - TrialCall: []
@@ -853,6 +863,7 @@ paths:
       security:
       - {}
       - PaymentSignature: []
+      - XPayment: []
       - K402Payment: []
       - PrepaidDebit: []
       - TrialCall: []
@@ -926,6 +937,7 @@ paths:
       security:
       - {}
       - PaymentSignature: []
+      - XPayment: []
       - K402Payment: []
       - PrepaidDebit: []
       - TrialCall: []
@@ -999,6 +1011,7 @@ paths:
       security:
       - {}
       - PaymentSignature: []
+      - XPayment: []
       - K402Payment: []
       - PrepaidDebit: []
       - TrialCall: []
@@ -1061,6 +1074,7 @@ paths:
       security:
       - {}
       - PaymentSignature: []
+      - XPayment: []
       - K402Payment: []
       - PrepaidDebit: []
       - TrialCall: []
@@ -5103,6 +5117,116 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ApiError'
+  /v1/agent/limits:
+    get:
+      tags:
+      - agent-budgets
+      operationId: getAgentSelfLimits
+      summary: Read the calling agent budget key limits
+      description: Authenticated by exactly one X-KasGate-Agent-Key header containing the agent's own kgb_ budget
+        key. Returns only the limits and spending of that key.
+      parameters:
+      - name: X-KasGate-Agent-Key
+        in: header
+        required: true
+        description: 'Authentication: the agent''s own kgb_ budget key. Send this header exactly once.'
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Limits and spending of the calling agent budget key.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+            Pragma:
+              schema:
+                type: string
+                const: no-cache
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentBudgetSelfLimits'
+        '401':
+          description: Missing, invalid, duplicate or unrecognized key, or inactive key owner (invalid_agent_key);
+            revoked key (agent_key_revoked); expired key (agent_key_expired).
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+            Pragma:
+              schema:
+                type: string
+                const: no-cache
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  error:
+                    type: string
+                    enum:
+                    - invalid_agent_key
+                    - agent_key_revoked
+                    - agent_key_expired
+                  code:
+                    type: string
+                    enum:
+                    - invalid_agent_key
+                    - agent_key_revoked
+                    - agent_key_expired
+                  message:
+                    type: string
+                required:
+                - error
+                - code
+                - message
+        '429':
+          description: 'rate_limited: per IP or per agent key rate limit exceeded.'
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+            Pragma:
+              schema:
+                type: string
+                const: no-cache
+            Retry-After:
+              schema:
+                type: string
+              description: Seconds until the client may retry.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/X402ErrorBody'
+        '503':
+          description: Rate limiter unavailable and rate limiting fails closed.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+            Pragma:
+              schema:
+                type: string
+                const: no-cache
+            Retry-After:
+              schema:
+                type: string
+              description: 5 seconds.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  detail:
+                    type: string
+                required:
+                - detail
 components:
   securitySchemes:
     MerchantBearer:
@@ -5120,6 +5244,12 @@ components:
       description: 'Base64(JSON) payment proof: kaspa-exact-v1 PaymentSignature {txId, rawTx, payerAddress, nonce, payerProof}
         or kaspa-exact-v2 ExactV2PaymentPayload. txId is the L1 transaction id; the signed transaction is broadcast by the
         gateway.'
+    XPayment:
+      type: apiKey
+      in: header
+      name: X-PAYMENT
+      description: 'Alias of PAYMENT-SIGNATURE on /p/{slug} and /p/{slug}/{path}, carrying the same Base64(JSON) payment
+        proof. Mutually exclusive with PAYMENT-SIGNATURE: sending both with nonempty values returns 400 invalid_payment_header.'
     K402Payment:
       type: apiKey
       in: header
@@ -5774,6 +5904,25 @@ components:
         free_trial_calls:
           type: integer
           default: 0
+        paid_calls_30d:
+          type: integer
+          minimum: 0
+          default: 0
+          description: Counted real paid calls to this endpoint in the 30 days before the reputation snapshot.
+        success_rate_30d:
+          type:
+          - number
+          - 'null'
+          minimum: 0
+          maximum: 1
+          default: null
+          description: Share of paid_calls_30d with an upstream status below 500; null when there are no counted calls.
+        is_new:
+          type: boolean
+          default: true
+          description: True when paid_calls_30d or distinct_payers_30d is below reputation_thresholds.
+        reputation_thresholds:
+          $ref: '#/components/schemas/ReputationThresholds'
         reputation:
           $ref: '#/components/schemas/Reputation'
         seller:
@@ -6251,6 +6400,25 @@ components:
         free_trial_calls:
           type: integer
           default: 0
+        paid_calls_30d:
+          type: integer
+          minimum: 0
+          default: 0
+          description: Counted real paid calls to this endpoint in the 30 days before the reputation snapshot.
+        success_rate_30d:
+          type:
+          - number
+          - 'null'
+          minimum: 0
+          maximum: 1
+          default: null
+          description: Share of paid_calls_30d with an upstream status below 500; null when there are no counted calls.
+        is_new:
+          type: boolean
+          default: true
+          description: True when paid_calls_30d or distinct_payers_30d is below reputation_thresholds.
+        reputation_thresholds:
+          $ref: '#/components/schemas/ReputationThresholds'
         reputation:
           $ref: '#/components/schemas/Reputation'
         seller:
@@ -6394,6 +6562,29 @@ components:
           maxLength: 1024
           pattern: ^0000(?:[0-9a-fA-F]{2})+$
           type: string
+        paymentOutputIndex:
+          type:
+          - integer
+          - 'null'
+          minimum: 0
+          maximum: 4294967295
+          default: null
+        assetKind:
+          type:
+          - string
+          - 'null'
+          enum:
+          - native
+          - null
+          default: null
+        assetDecimals:
+          type:
+          - integer
+          - 'null'
+          enum:
+          - 8
+          - null
+          default: null
       required:
       - binding
       - profile
@@ -6402,9 +6593,12 @@ components:
       - transactionEncoding
       - payToScriptPublicKey
       type: object
+      description: Optional paymentOutputIndex, assetKind and assetDecimals may be null; null values are omitted when
+        serialized.
     ExactV2PaymentPayload:
       additionalProperties: false
-      description: 'Body of a kaspa-exact-v2 PAYMENT-SIGNATURE header: `{x402Version, accepted, payload, extensions}`.'
+      description: Body of a kaspa-exact-v2 PAYMENT-SIGNATURE or X-PAYMENT header. The optional resource field is a
+        ResourceInfo object.
       properties:
         x402Version:
           const: 2
@@ -6417,6 +6611,11 @@ components:
           oneOf:
           - $ref: '#/components/schemas/PaymentExtensions'
           - type: 'null'
+        resource:
+          oneOf:
+          - $ref: '#/components/schemas/ResourceInfo'
+          - type: 'null'
+          default: null
       required:
       - x402Version
       - accepted
@@ -8022,13 +8221,16 @@ components:
           - 'null'
           maxLength: 128
     PaymentExtensions:
-      additionalProperties: false
+      additionalProperties: true
       properties:
         payment-identifier:
-          $ref: '#/components/schemas/PaymentIdentifierExtension'
-      required:
-      - payment-identifier
+          oneOf:
+          - $ref: '#/components/schemas/PaymentIdentifierExtension'
+          - type: 'null'
+          default: null
       type: object
+      description: Additional extension keys are allowed. kaspa-exact-v2 settlement requires payment-identifier with
+        info.required set to true.
     PaymentIdentifierExtension:
       additionalProperties: false
       properties:
@@ -10831,3 +11033,57 @@ components:
       properties:
         item:
           $ref: '#/components/schemas/AgentBudgetKeyRead'
+    ReputationThresholds:
+      type: object
+      additionalProperties: false
+      description: Minimum counted paid activity in the 30-day reputation window before a listing is no longer new.
+      properties:
+        min_paid_calls_30d:
+          type: integer
+          minimum: 0
+          default: 20
+        min_distinct_payers_30d:
+          type: integer
+          minimum: 0
+          default: 5
+        min_calls_per_distinct_payer:
+          type: integer
+          minimum: 0
+          default: 3
+    AgentBudgetSelfLimits:
+      type: object
+      additionalProperties: false
+      description: Limits and spending of the single agent budget key that authenticated the request.
+      properties:
+        asset:
+          type: string
+          const: KAS
+        max_per_call_sompi:
+          type: integer
+        daily_limit_sompi:
+          type: integer
+        total_limit_sompi:
+          type: integer
+        spent_today_sompi:
+          type: integer
+          description: Spending in the current UTC day; resets to 0 after UTC midnight.
+        spent_total_sompi:
+          type: integer
+        expires_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+          description: UTC expiry time, or null if the key does not expire.
+        status:
+          type: string
+          const: active
+      required:
+      - asset
+      - max_per_call_sompi
+      - daily_limit_sompi
+      - total_limit_sompi
+      - spent_today_sompi
+      - spent_total_sompi
+      - expires_at
+      - status
