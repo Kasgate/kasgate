@@ -77,6 +77,7 @@ export function DirectoryExplorer({ entries }: { entries: DirectoryEntry[] }) {
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return entries.filter((e) => {
+      if (e.visibility === "private") return false;
       if (!categoryMatches(e.category, category)) return false;
       if (hasScoredEntries && !meetsMinScore(e.reputation, minScore)) return false;
       if (role !== null && !(e.agent_roles ?? []).includes(role)) return false;
@@ -140,7 +141,8 @@ export function DirectoryExplorer({ entries }: { entries: DirectoryEntry[] }) {
       ) : (
         <ul className="grid gap-3 md:grid-cols-2">
           {filtered.map((e) => {
-            const exampleUrl = resolveDirectoryExampleUrl(e, IS_TESTNET);
+            const profileOnly = e.listing_type === "agent" && e.chargeable === false;
+            const exampleUrl = profileOnly ? "" : resolveDirectoryExampleUrl(e, IS_TESTNET);
             const price = listedPrice(e);
             const usdEquivalent =
               liveKasUsd !== null && !price.primary.startsWith("Metered") && e.price_currency !== "USD" && e.price_sompi !== null
@@ -153,17 +155,19 @@ export function DirectoryExplorer({ entries }: { entries: DirectoryEntry[] }) {
                     <h2 className="truncate font-medium text-zinc-100">{e.name}</h2>
                     <p className="text-xs text-zinc-500">by {e.merchant_display_name}</p>
                   </div>
-                  <div className="shrink-0 text-right">
-                    <div className="font-mono text-sm font-semibold text-kas-300">
-                      {price.primary}
-                      {usdEquivalent ? (
-                        <span className="ml-1 text-xs font-normal text-zinc-400" data-directory-usd-equivalent="">
-                          ({usdEquivalent})
-                        </span>
-                      ) : null}
+                  {profileOnly ? null : (
+                    <div className="shrink-0 text-right">
+                      <div className="font-mono text-sm font-semibold text-kas-300">
+                        {price.primary}
+                        {usdEquivalent ? (
+                          <span className="ml-1 text-xs font-normal text-zinc-400" data-directory-usd-equivalent="">
+                            ({usdEquivalent})
+                          </span>
+                        ) : null}
+                      </div>
+                      <div className="font-mono text-[10px] text-zinc-600/80" data-directory-sompi="">{price.secondary}</div>
                     </div>
-                    <div className="font-mono text-[10px] text-zinc-600/80" data-directory-sompi="">{price.secondary}</div>
-                  </div>
+                  )}
                 </div>
                 {e.description ? <p className="mt-2 line-clamp-3 text-sm text-zinc-400">{e.description}</p> : null}
                 <DirectoryTrustBadges entry={e} />
@@ -171,6 +175,9 @@ export function DirectoryExplorer({ entries }: { entries: DirectoryEntry[] }) {
                   <DemoChip slug={e.slug} payTo={e.pay_to} />
                   <ReputationChip reputation={e.reputation} />
                   <NodeHealthBadge health={e.node_health} />
+                  {e.listing_type === "agent" ? (
+                    <span className="badge border-kas-800 bg-kas-500/10 text-kas-300" data-directory-agent-badge="">Agent</span>
+                  ) : null}
                   {categoryLabel(e.category) ? (
                     <span className="badge border-zinc-700 bg-zinc-900 text-zinc-400" data-directory-category-badge={normalizeCategorySlugSafe(e.category)}>
                       {categoryLabel(e.category)}
@@ -191,22 +198,28 @@ export function DirectoryExplorer({ entries }: { entries: DirectoryEntry[] }) {
                     </span>
                   ))}
                 </div>
-                <DirectoryPlaygroundTrial slug={e.slug} freeTrialCalls={e.free_trial_calls ?? 0} />
-                <div className="mt-4 space-y-1">
-                  <span className="block font-mono text-[11px] text-zinc-500">Example request URL</span>
-                  <div className="flex items-center gap-2">
-                    <code className="flex-1 overflow-x-auto rounded border border-zinc-800 bg-zinc-950 px-2.5 py-2 font-mono text-xs text-zinc-300" data-directory-example-url="">
-                      {exampleUrl}
-                    </code>
-                    <CopyButton value={exampleUrl} />
-                  </div>
-                  {IS_TESTNET && exampleUrl.endsWith("<64_hex_tx_id>") ? (
-                    <p className="text-xs text-zinc-400">
-                      Replace <code className="font-mono">&lt;64_hex_tx_id&gt;</code> with the <code className="font-mono">tx_id</code> returned by the free trial for{" "}
-                      <code className="font-mono">kaspa-tx-decode</code>. That trial chooses its own default transaction.
-                    </p>
-                  ) : null}
-                </div>
+                {profileOnly ? (
+                  <p className="mt-4 text-sm text-zinc-400" data-directory-profile-only="">Profile only. This agent is not charged through KasGate.</p>
+                ) : (
+                  <>
+                    <DirectoryPlaygroundTrial slug={e.slug} freeTrialCalls={e.free_trial_calls ?? 0} />
+                    <div className="mt-4 space-y-1">
+                      <span className="block font-mono text-[11px] text-zinc-500">Example request URL</span>
+                      <div className="flex items-center gap-2">
+                        <code className="flex-1 overflow-x-auto rounded border border-zinc-800 bg-zinc-950 px-2.5 py-2 font-mono text-xs text-zinc-300" data-directory-example-url="">
+                          {exampleUrl}
+                        </code>
+                        <CopyButton value={exampleUrl} />
+                      </div>
+                      {IS_TESTNET && exampleUrl.endsWith("<64_hex_tx_id>") ? (
+                        <p className="text-xs text-zinc-400">
+                          Replace <code className="font-mono">&lt;64_hex_tx_id&gt;</code> with the <code className="font-mono">tx_id</code> returned by the free trial for{" "}
+                          <code className="font-mono">kaspa-tx-decode</code>. That trial chooses its own default transaction.
+                        </p>
+                      ) : null}
+                    </div>
+                  </>
+                )}
                 <p className="mt-2 font-mono text-[11px] text-zinc-600" title={e.pay_to}>
                   pay_to {shortAddress(e.pay_to)}
                 </p>

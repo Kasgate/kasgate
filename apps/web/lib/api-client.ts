@@ -35,7 +35,7 @@ export async function apiFetch<T>(path: string, init: { method?: string; body?: 
       cache: "no-store",
     });
   } catch {
-    throw new ApiError("Network error — check your connection and try again.", 0);
+    throw new ApiError("Network error. Check your connection and try again.", 0);
   }
   if (response.status === 204) return undefined as T;
   const text = await response.text();
