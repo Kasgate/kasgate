@@ -50,6 +50,7 @@ from __future__ import annotations
 
 import asyncio
 import hmac
+import inspect
 import json
 import logging
 import os
@@ -150,7 +151,14 @@ HEALTH_POLL_SECONDS: Final[float] = 5.0
 CONNECT_ATTEMPTS: Final[int] = 3
 SAME_NODE_RETRY_WINDOW_SECONDS: Final[float] = 60.0
 DEFAULT_QUORUM_POLL_SECONDS: Final[float] = 0.5
-_BACKGROUND_DISCONNECTS: Final[set[asyncio.Task[None]]] = set()
+FORCE_CLOSE_TIMEOUT_SECONDS: Final[float] = 1.0
+
+
+def _consume_close_result(task: asyncio.Future[Any]) -> None:
+    if not task.cancelled():
+        task.exception()
+
+
 SERVED_NODES: ContextVar[set[int] | None] = ContextVar("kasgate_served_nodes", default=None)
 """Per-task set of pinned node indexes that served the current payment's node calls (None = no payment in flight).
 
@@ -518,6 +526,7 @@ class KaspaEngine:
         )
         # Whole connect round (all attempts over the pinned nodes) never runs longer than this.
         self._connect_overall_timeout = max(self._connect_timeout, settings.kaspa_connect_overall_timeout_seconds)
+        self._pending_closes: dict[asyncio.Task[None], RpcClientProtocol] = {}
         # Same node reconnect after a lost health poll (see refresh_node_status).
         self._same_node_retry_at: float | None = None
         self.rpc_same_node_reconnect_count = 0
@@ -722,6 +731,7 @@ class KaspaEngine:
                 logger.warning("Kaspa RPC disconnect failed: %s", exc)
         for index in list(self._witnesses):
             await self._drop_witness(index)
+        await self._drain_pending_closes()
 
     def is_connected(self) -> bool:
         client = self._client
@@ -1025,19 +1035,75 @@ class KaspaEngine:
     async def _disconnect_before(self, client: RpcClientProtocol, deadline: float) -> None:
         """Close a refused or unverified client without extending the connect round past its deadline.
 
-        The caller has already stopped using this client. If the deadline has passed, cleanup continues in the
-        background (bounded by the normal RPC timeout) so the caller still fails closed on time.
+        The close runs as a tracked task. If the round's deadline passes first, the same task continues in the
+        background, so reaching the deadline never cancels the close and leaves the connection open.
         """
+        task = asyncio.create_task(self._close_discarded(client))
+        self._pending_closes[task] = client
+        task.add_done_callback(self._close_finished)
         remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            task = asyncio.create_task(self._disconnect_quietly(client))
-            _BACKGROUND_DISCONNECTS.add(task)
-            task.add_done_callback(_BACKGROUND_DISCONNECTS.discard)
+        if remaining > 0:
+            await asyncio.wait({task}, timeout=remaining)
+
+    def _close_finished(self, task: asyncio.Task[None]) -> None:
+        self._pending_closes.pop(task, None)
+        _consume_close_result(task)
+
+    async def _close_discarded(self, client: RpcClientProtocol) -> None:
+        try:
+            graceful = asyncio.ensure_future(client.disconnect())
+        except Exception:
+            await self._force_close(client)
             return
         try:
-            await asyncio.wait_for(self._disconnect_quietly(client), remaining)
-        except TimeoutError:
-            logger.debug("ignoring disconnect timeout after the connect round deadline")
+            done, _ = await asyncio.wait({graceful}, timeout=self._rpc_timeout)
+            if done and not graceful.cancelled() and graceful.exception() is None:
+                return
+        finally:
+            if not graceful.done():
+                graceful.cancel()
+            graceful.add_done_callback(_consume_close_result)
+        await self._force_close(client)
+
+    async def _force_close(self, client: RpcClientProtocol) -> None:
+        """Retry closing when a graceful disconnect failed or did not finish in time."""
+        try:
+            # Only disconnect() both closes the Kaspa WebSocket and stops the SDK from reconnecting.
+            result = client.disconnect()
+            if inspect.isawaitable(result):
+                retry = asyncio.ensure_future(result)
+                done, _ = await asyncio.wait({retry}, timeout=FORCE_CLOSE_TIMEOUT_SECONDS)
+                if not done:
+                    retry.cancel()
+                    logger.warning("Kaspa RPC forced close timed out")
+                retry.add_done_callback(_consume_close_result)
+                if done and not retry.cancelled():
+                    error = retry.exception()
+                    if error is not None:
+                        logger.warning("Kaspa RPC forced close failed: %s", type(error).__name__)
+        except Exception as exc:
+            logger.warning("Kaspa RPC forced close failed: %s", type(exc).__name__)
+
+    async def _drain_pending_closes(self) -> None:
+        """Finish every tracked close before the engine stops."""
+        while self._pending_closes:
+            pending = dict(self._pending_closes)
+            _, waiting = await asyncio.wait(set(pending), timeout=self._rpc_timeout)
+            if waiting:
+                for task in waiting:
+                    task.cancel()
+                await asyncio.wait(waiting, timeout=FORCE_CLOSE_TIMEOUT_SECONDS)
+                # Force closing is independent of the cancelled task, including a task cancelled before it started.
+                await asyncio.gather(
+                    *(self._force_close(pending[task]) for task in waiting),
+                    return_exceptions=True,
+                )
+            for task in pending:
+                if task.done():
+                    self._pending_closes.pop(task, None)
+                elif task in self._pending_closes:
+                    logger.warning("Kaspa RPC close task did not stop during shutdown")
+                    self._pending_closes.pop(task, None)
 
     async def _disconnect_quietly(self, client: RpcClientProtocol) -> None:
         try:
