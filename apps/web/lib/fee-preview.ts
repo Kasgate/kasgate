@@ -8,7 +8,7 @@
  *   4. Swap Spread       stablecoin swaps only (swap liquidity partner), included in the locked fixed-rate quote
  */
 import { platformFeeSompi, sompiToKas } from "./kasgate-pay";
-import { computeFeeSplit } from "./sompi";
+import { computeFeeSplit, parseKasToSompi, sompiToKasPlain } from "./sompi";
 
 export const PAY_FEE_RULE_TEXT = "0% under 26.67 KAS, 0.75% from 26.67 KAS";
 export const GATEKEEPER_FEE_RULE_TEXT = "1.0%";
@@ -138,4 +138,18 @@ export function buildCallFeePreview(input: CallFeePreviewInput): FeePreviewLine[
       note: "Paid at cost to Kaspa miners by the buyer's wallet. KasGate keeps none of it.",
     },
   ];
+}
+
+
+export const SELLER_PREPAID_NOTE = "Buyers who pay from prepaid credit pay 1% on deposits of 20 KAS or more, and you keep the full listed price on every call.";
+
+/** Published minimum fee for a direct call, used only until the gateway pricing parameters are available. */
+const DEFAULT_DIRECT_FEE_FLOOR_SOMPI = 20_000_000n;
+
+export function sellerProceedsPreview(price: string, minOutputSompi: bigint = DEFAULT_DIRECT_FEE_FLOOR_SOMPI): { kept: string; fee: string } | null {
+  const priceSompi = parseKasToSompi(price);
+  if (priceSompi === null) return null;
+  const split = computeFeeSplit(priceSompi, minOutputSompi);
+  if (split.merchant < 0n) return null;
+  return { kept: sompiToKasPlain(split.merchant), fee: sompiToKasPlain(split.fee) };
 }

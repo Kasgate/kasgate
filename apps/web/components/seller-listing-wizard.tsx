@@ -25,6 +25,7 @@ import { formatKas, meetsOutputFloor, parseKasToSompi } from "@/lib/sompi";
 import { usePricing } from "@/lib/use-pricing";
 import type { EndpointRead, MerchantRead } from "@/lib/types";
 import { CopyButton } from "./copy-button";
+import { SellerProceedsPreview } from "./seller-proceeds-preview";
 import { CurrencyToggle, Field } from "./ui";
 
 type SessionState = "checking" | "signedIn" | "signedOut";
@@ -332,6 +333,12 @@ export function SellerListingWizard({ initialSignedIn }: { initialSignedIn: bool
               </Field>
             )}
           </div>
+
+          <SellerProceedsPreview
+            currency={currency}
+            price={priceKas}
+            minOutputSompi={pricing.status === "ready" ? pricing.minOutput : undefined}
+          />
 
           <div className="rounded-lg border border-zinc-800 bg-zinc-950/60 p-4">
             <label htmlFor={`${uid}-listed`} className="flex cursor-pointer items-start gap-3">
