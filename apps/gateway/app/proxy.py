@@ -3320,7 +3320,16 @@ async def _pay_with_k402(
             and quoted.fee_sompi
             != compute_fee_split(quoted.total_sompi, fee_bps=endpoint_x402_fee_bps(endpoint.agent_roles)).fee_sompi
         ):
-            quoted = None
+            await _release_k402_locks(redis, tx_id, payment_id)
+            return await _challenge_error(
+                request,
+                redis,
+                endpoint,
+                merchant_address,
+                oracle,
+                "fee_rate_mismatch",
+                "the MPP charge challenge uses a different fee rate; pay the fresh challenge",
+            )
         if quoted is None:
             await _release_k402_locks(redis, tx_id, payment_id)
             return await _challenge_error(
