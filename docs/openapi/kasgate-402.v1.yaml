@@ -5249,7 +5249,7 @@ components:
       in: header
       name: X-PAYMENT
       description: 'Alias of PAYMENT-SIGNATURE on /p/{slug} and /p/{slug}/{path}, carrying the same Base64(JSON) payment
-        proof. Mutually exclusive with PAYMENT-SIGNATURE: sending both with nonempty values returns 400 invalid_payment_header.'
+        proof. Mutually exclusive with PAYMENT-SIGNATURE: sending both, even if either value is empty, returns 400 invalid_payment_header. Both headers receive the same payment header validation on these routes.'
     K402Payment:
       type: apiKey
       in: header
