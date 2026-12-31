@@ -70,7 +70,7 @@ export const DOCS_GUIDES: readonly DocsGuideEntry[] = [
     title: "GateKeeper HTTP 402",
     shortTitle: "GateKeeper 402",
     group: "developers",
-    summary: "How HTTP 402 Payment Required works on Kaspa: challenge headers, payment settlement, prepaid vaults for micro calls, and signed receipts.",
+    summary: "How HTTP 402 Payment Required works on Kaspa: challenge headers, payment settlement, the platform fee, and signed receipts.",
     keywords: ["402", "http", "gatekeeper", "pay per call", "prepaid", "seller", "proxy"],
   },
   {

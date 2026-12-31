@@ -641,6 +641,8 @@ export class SpendLedger {
         ...assetField,
         ...(typeof entry.agentKeyId === "string" ? { agentKeyId: entry.agentKeyId } : {}),
         ...(typeof entry.agentLabel === "string" ? { agentLabel: entry.agentLabel } : {}),
+        ...(typeof entry.budgetKeyId === "string" ? { budgetKeyId: entry.budgetKeyId } : {}),
+        ...(entry.state === "reserved" ? { state: "reserved" as const } : {}),
       });
     }
     return valid;
@@ -791,6 +793,8 @@ export class SpendLedger {
     reference?: string | null;
     agentKeyId?: string | null;
     agentLabel?: string | null;
+    budgetKeyId?: string | null;
+    state?: "reserved" | "committed";
   }): SpendLedgerEntry {
     if (input.amountSompi <= 0n) {
       throw new SpendLedgerError("Recorded spend amount must be positive");
@@ -806,6 +810,8 @@ export class SpendLedger {
       reference: input.reference ?? null,
       ...(input.agentKeyId ? { agentKeyId: input.agentKeyId } : {}),
       ...(input.agentLabel ? { agentLabel: input.agentLabel } : {}),
+      ...(input.budgetKeyId ? { budgetKeyId: input.budgetKeyId } : {}),
+      ...(input.state === "reserved" ? { state: "reserved" as const } : {}),
     };
     this.writeEntries([...active, entry]);
     return entry;
@@ -820,8 +826,9 @@ export class SpendLedger {
       if (updates?.amountSompi !== undefined && updates.amountSompi <= 0n) {
         throw new SpendLedgerError("Committed spend amount must be positive");
       }
+      const { state: _state, ...rest } = entry;
       return {
-        ...entry,
+        ...rest,
         ...(updates?.amountSompi !== undefined ? { amountSompi: updates.amountSompi.toString() } : {}),
         ...(updates?.reference !== undefined ? { reference: updates.reference } : {}),
       };
@@ -836,4 +843,25 @@ export class SpendLedger {
     const filtered = active.filter((entry) => entry.id !== id);
     this.writeEntries(filtered);
   }
+  /** UTC calendar day KAS usage for entries matching a predicate, split into committed and in flight reserved. */
+  getScopedUsageUtcDay(match: (entry: SpendLedgerEntry) => boolean): {
+    dateUtc: string;
+    committedSompi: bigint;
+    reservedSompi: bigint;
+  } {
+    const todayUtc = new Date(this.#now()).toISOString().slice(0, 10);
+    let committedSompi = 0n;
+    let reservedSompi = 0n;
+    for (const entry of this.readEntries()) {
+      if (entry.asset !== undefined && entry.asset !== "KAS") continue;
+      if (new Date(entry.timestampMs).toISOString().slice(0, 10) !== todayUtc) continue;
+      if (!match(entry)) continue;
+      const amount = parseSompiString(entry.amountSompi, "ledger amountSompi");
+      if (entry.state === "reserved") reservedSompi += amount;
+      else committedSompi += amount;
+    }
+    return { dateUtc: todayUtc, committedSompi, reservedSompi };
+  }
+
 }
+

@@ -193,6 +193,23 @@ export default function AnyLanguageDocsPage() {
         </li>
       </ul>
 
+      <h2 id="fees" className="mt-10 scroll-mt-20 text-xl font-medium text-zinc-100">Fees</h2>
+      <p className="mt-3 text-sm text-zinc-400" data-docs-any-language-fees="">
+        A paid call carries a platform fee of <span className="text-zinc-200">max(ceil(1% of the price), 0.2 KAS)</span>, rounded up to a whole sompi. The 0.2 KAS minimum
+        exists because it is the practical minimum size of a separate fee output on L1. For <code className="font-mono text-zinc-300">kaspa-exact-v1</code>,{" "}
+        <code className="font-mono text-zinc-300">amount</code> includes the fee, and one transaction pays output 0 to the owner&apos;s{" "}
+        <code className="font-mono text-zinc-300">payTo</code> and output 1 to the treasury. For k402 <code className="font-mono text-zinc-300">kaspa-utxo</code>, the price is{" "}
+        <code className="font-mono text-zinc-300">amount_sompi</code> plus <code className="font-mono text-zinc-300">facilitator_fee</code>, and k402 adds an identifying amount
+        under 0.01 KAS to the owner. <code className="font-mono text-zinc-300">facilitator_fee</code> is only the k402 field name; KasGate uses no third party facilitator.
+        The <code className="font-mono text-zinc-300">exact</code> scheme carries no platform fee. A 0.6 KAS call sends 0.4 KAS to the owner and 0.2 KAS as the fee. Kaspa
+        network fees are passed on at cost. These are the Mainnet rules, and Testnet matches them when requests send{" "}
+        <code className="font-mono text-zinc-300">X-KasGate-Fee-Version: 2</code>. Full details are in the{" "}
+        <Link href="/legal/fees#gatekeeper" className="text-kas-400 hover:underline">
+          Fee Disclosure
+        </Link>
+        .
+      </p>
+
       <h2 className="mt-10 text-xl font-medium text-zinc-100">Try it in your language</h2>
       <p className="mt-3 text-sm text-zinc-400">
         Each example calls {IS_TESTNET ? "the live demo endpoint" : "the paid endpoint"} <Code>{ANY_LANGUAGE_DEMO_URL}</Code>: it reads the 402 terms, retries with a prepaid debit and prints the receipt.
