@@ -9,11 +9,18 @@ import httpx
 import pytest
 from starlette.types import Receive, Scope, Send
 
-from app.load_protection import MAX_X402_HEADER_BYTES, DirectoryCacheMiddleware, LoadProtectionMiddleware
+from app.load_protection import (
+    MAX_X402_HEADER_BYTES,
+    DirectoryCacheMiddleware,
+    LoadProtectionMiddleware,
+    has_invalid_payment_header,
+)
 from app.mpp import MPP_MAX_HEADER_BYTES
 from app.schemas import MAX_HEADER_BYTES
-from tests.conftest import Seed, SettingsOverride, make_asgi_client, paid_headers
+from tests.conftest import Seed, SettingsOverride, Upstream, make_asgi_client, paid_headers
+from tests.test_kaspa_x402_interop_shapes import _make_payment
 from tests.test_mpp_kaspa import _encode_credential, _parse_www_authenticate_headers
+from tests.test_proxy_exact_v2 import fetch_envelope
 
 INVALID = {"error": "invalid_payment_header", "detail": "Invalid payment header."}
 
@@ -234,7 +241,8 @@ async def test_valid_payment_headers_still_work(client: httpx.AsyncClient, seede
     assert mpp.status_code != 400, mpp.text
 
     legacy = await client.get("/p/weather", headers={"X-PAYMENT": b64({"x402Version": 1, "payload": {}})})
-    assert legacy.status_code == 402
+    assert legacy.status_code == 400
+    assert legacy.json() == INVALID
     bearer = await client.get("/p/weather", headers={"Authorization": "Bearer upstream-token"})
     assert bearer.status_code == 402
 
@@ -248,3 +256,92 @@ async def test_large_valid_transaction_header_is_still_accepted(client: httpx.As
     assert 16 * 1024 < len(header) <= MAX_HEADER_BYTES
     response = await client.get("/p/weather", headers={"PAYMENT-SIGNATURE": header})
     assert response.json().get("detail") != INVALID["detail"], response.text
+
+
+def _padded_header(data: object, size: int) -> str:
+    raw = json.dumps(data).encode()
+    # Base64 length is a multiple of four. Trailing JSON whitespace pads the header without changing its content.
+    raw += b" " * ((size // 4) * 3 - len(raw))
+    value = base64.b64encode(raw).decode()
+    assert len(value) == size
+    return value
+
+
+@pytest.mark.parametrize("name", ["PAYMENT-SIGNATURE", "X-PAYMENT"])
+@pytest.mark.parametrize(
+    "value",
+    [
+        b64({"unexpected": "secret-marker"}),
+        b64({"x402Version": 2, "accepted": {}, "payload": "secret-marker"}),
+    ],
+)
+async def test_alias_rejects_invalid_payment_schema(
+    client: httpx.AsyncClient, seeded: Seed, redis: Any, name: str, value: str
+) -> None:
+    response = await client.get("/p/weather", headers={name: value, "Origin": "https://example.com"})
+    assert response.status_code == 400, response.text
+    assert response.json() == INVALID
+    assert "PAYMENT-REQUIRED" in response.headers["access-control-expose-headers"]
+    assert await redis.keys("kasgate:nonce:*") == []
+
+
+@pytest.mark.parametrize("name", ["PAYMENT-SIGNATURE", "X-PAYMENT"])
+async def test_alias_uses_same_versioned_size_caps(client: httpx.AsyncClient, seeded: Seed, name: str) -> None:
+    v1 = json.loads(base64.b64decode((await paid_headers(client))["PAYMENT-SIGNATURE"]))
+    offer = (await fetch_envelope(client, "/p/weather")).exact_v2()
+    assert offer is not None
+    v2, _ = _make_payment(offer, path="/p/weather", funding_tx="55" * 32)
+
+    def invalid(value: str) -> bool:
+        return has_invalid_payment_header(
+            {"type": "http", "path": "/p/weather", "headers": [(name.lower().encode(), value.encode())]}
+        )
+
+    assert not invalid(_padded_header(v1, MAX_HEADER_BYTES))
+    assert not invalid(_padded_header(v2, 45_000 // 4 * 4))
+    assert not invalid(_padded_header(v2, MAX_X402_HEADER_BYTES))
+    oversized = [
+        _padded_header(v1, MAX_HEADER_BYTES + 4),
+        _padded_header(v2, MAX_X402_HEADER_BYTES + 4),
+    ]
+    for value in oversized:
+        response = await client.get("/p/weather", headers={name: value})
+        assert response.status_code == 400, response.text
+        assert response.json() == INVALID
+
+
+async def test_valid_v1_alias_is_accepted_and_stripped(
+    client: httpx.AsyncClient, seeded: Seed, upstream: Upstream
+) -> None:
+    headers = await paid_headers(client)
+    response = await client.get("/p/weather", headers={"X-PAYMENT": headers["PAYMENT-SIGNATURE"]})
+    assert response.status_code == 200, response.text
+    assert upstream.requests
+    assert "x-payment" not in upstream.requests[-1].headers
+    assert "payment-signature" not in upstream.requests[-1].headers
+
+
+@pytest.mark.parametrize("empty_name", ["PAYMENT-SIGNATURE", "X-PAYMENT"])
+async def test_both_payment_headers_rejected_even_if_one_is_empty(
+    client: httpx.AsyncClient, seeded: Seed, redis: Any, empty_name: str
+) -> None:
+    signature = (await paid_headers(client))["PAYMENT-SIGNATURE"]
+    headers = {"PAYMENT-SIGNATURE": signature, "X-PAYMENT": signature}
+    headers[empty_name] = ""
+    response = await client.get("/p/weather", headers=headers)
+    assert response.status_code == 400, response.text
+    assert response.json() == INVALID
+
+
+async def test_cors_preflight_allows_payment_alias(client: httpx.AsyncClient, seeded: Seed) -> None:
+    response = await client.options(
+        "/p/weather",
+        headers={
+            "Origin": "https://example.com",
+            "Access-Control-Request-Method": "GET",
+            "Access-Control-Request-Headers": "PAYMENT-SIGNATURE, X-PAYMENT",
+        },
+    )
+    assert response.status_code == 200
+    allowed = {h.strip().lower() for h in response.headers["access-control-allow-headers"].split(",")}
+    assert {"payment-signature", "x-payment"} <= allowed

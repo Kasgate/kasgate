@@ -2409,7 +2409,7 @@ async def _paywalled_proxy(
 ) -> Response:
     signature_header = request.headers.get(HEADER_PAYMENT_SIGNATURE)
     x_payment_header = request.headers.get(HEADER_X_PAYMENT)
-    if signature_header and x_payment_header:
+    if signature_header is not None and x_payment_header is not None:
         return _error(
             400,
             "invalid_payment_header",
