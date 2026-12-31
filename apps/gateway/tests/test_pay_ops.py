@@ -519,7 +519,7 @@ async def test_csv_and_json_exports(pay: PayHarness, sessionmaker: async_session
     assert response.headers["content-type"].startswith("text/csv")
     assert response.text.startswith(",".join(CSV_COLUMNS) + "\r\n")
     rows = list(csv.DictReader(io.StringIO(response.text)))
-    assert len(rows) == 1
+    assert [r["row_type"] for r in rows] == ["order", "refund"]
     row = rows[0]
     assert row["session_id"] == sid and row["order_id"] == "ORD-1001" and row["invoice_id"] == "INV-77"
     assert row["reconciliation_status"] == "reconciled" and row["asset_rail"] == "kas:kaspa"
@@ -720,8 +720,9 @@ def test_csv_appends_demo_authentication_and_settlement_mode_after_the_original_
     assert CSV_COLUMNS[19] == "refund_tx_hashes"
     assert CSV_COLUMNS[20:23] == ("demo", "merchant_authenticated", "settlement_mode")
     assert CSV_COLUMNS[23:28] == ("rail", "provider", "buyer_kas_txid", "swap_tx_hash", "merchant_stablecoin_tx_hash")
-    assert CSV_COLUMNS[28:] == BOOKKEEPING_COLUMNS  # Pay v2 bookkeeping columns are appended after these
-    assert len(CSV_COLUMNS) == 37
+    assert CSV_COLUMNS[28:37] == BOOKKEEPING_COLUMNS  # Pay v2 bookkeeping columns are appended after these
+    assert CSV_COLUMNS[37:] == ("row_type", "refund_id", "refund_txid", "refund_kas", "refund_date_utc")
+    assert len(CSV_COLUMNS) == 42
 
 
 @pytest.mark.parametrize("path", ["/v1/pay/orders", "/v1/pay/export.csv", "/v1/pay/export.json"])
