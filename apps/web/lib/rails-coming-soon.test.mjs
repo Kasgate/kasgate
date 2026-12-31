@@ -33,7 +33,7 @@ test("launch rails: Direct KAS and all four stablecoin rails (incl. USDT on Base
   assert.equal(OFFERED_SETTLEMENT_RAILS.length, 5);
   // USDC on Base is the only USDC option.
   assert.deepEqual(RAIL_PICKER_RAILS.filter((r) => r.id.startsWith("usdc:")).map((r) => r.id), ["usdc:base"]);
-  assert.match(MAINNET_BETA_RAILS_TEXT, /^Direct KAS, USDC on Base, USDT on Base, USDT on BNB, and USDT on Solana live for Mainnet Beta\.$/);
+  assert.match(MAINNET_BETA_RAILS_TEXT, /^Direct KAS, USDC on Base, USDT on Base, USDT on BNB, and USDT on Solana live on Mainnet\.$/);
 });
 
 test("dashboard: selectable checkout rails are Direct KAS and USDC on Base; three coming-soon USDT rails are display-only", () => {
@@ -223,11 +223,10 @@ test("auto.js checkout: a merchant embed naming USDT on Base is payable, not ref
   }
 });
 
-test("dashboard: endpoint settlement labels are Direct L1 from 20 KAS, Vault-batched below", async () => {
-  const { settlementRouteLabel, VAULT_THRESHOLD_SOMPI } = await import("./settlement-route.ts");
-  assert.equal(VAULT_THRESHOLD_SOMPI, 2_000_000_000n);
+test("dashboard: endpoint settlement labels show Direct L1 regardless of price", async () => {
+  const { settlementRouteLabel } = await import("./settlement-route.ts");
   assert.equal(settlementRouteLabel({ price_currency: "KAS", price_sompi: "2000000000", pricing_mode: "flat" }), "Direct L1");
-  assert.equal(settlementRouteLabel({ price_currency: "KAS", price_sompi: "1999999999", pricing_mode: "flat" }), "Vault-batched");
+  assert.equal(settlementRouteLabel({ price_currency: "KAS", price_sompi: "1999999999", pricing_mode: "flat" }), "Direct L1");
   assert.equal(settlementRouteLabel({ price_currency: "USD", price_sompi: null }), null);
   assert.equal(settlementRouteLabel({ price_currency: "KAS", price_sompi: "abc" }), null);
 });
@@ -238,7 +237,7 @@ test("homepage and nav use the approved layout copy", () => {
   assert.ok(home.includes("min-h-[44px] w-full") && home.includes("sm:w-auto"));
   for (const s of ["GateKeeper / 402", "LIVE", "Explore GateKeeper →", "Explore KasGate Pay →", "View specs →", "data-fee-kasrelay"]) assert.ok(home.includes(s), s);
   assert.ok(!/coming soon/i.test(home), "homepage has no stale coming soon copy");
-  assert.ok(home.includes("0.2 KAS min fee output · 0.41 KAS min vault close · L1 network fees at cost · Stablecoin swap spreads itemized separately."));
+  assert.ok(home.includes('0.2 KAS min fee output{IS_TESTNET ? " · 0.41 KAS min vault close" : ""} · L1 network fees at cost · Stablecoin swap spreads itemized separately.'));
   assert.ok(home.includes("Non-Custodial Payments &amp; Pay-Per-Call APIs for Kaspa") && home.includes("Non Custodial Payments &amp; Pay Per Call APIs for Kaspa"));
   assert.ok(!home.includes("1:1 stablecoin settlement on Kaspa L1"), "Pay card must not claim L1 stablecoin settlement");
   const payCard = home.slice(home.indexOf('id: "kasgate-pay"'), home.indexOf('id: "kasrelay"'));
@@ -248,10 +247,10 @@ test("homepage and nav use the approved layout copy", () => {
   assert.ok(how.includes('label: "Direct L1 Call"') && how.includes('label: "Micro-Call Vault"'));
   for (const s of ["1. API Call Initiated", "2. Immediate L1 Settlement", "3. Data Delivered", "1. Vault Funded Once", "2. Off-Chain Metering", "3. Batched L1 Settlement"]) assert.ok(how.includes(s), s);
   const chrome = src("components/site-chrome.tsx");
-  assert.ok(chrome.includes('"testnet beta · Kaspa testnet-10"') && chrome.includes('"Live on Kaspa mainnet"'));
+  assert.ok(chrome.includes('"Kaspa testnet-10"') && chrome.includes('"Live on Kaspa mainnet"'));
   assert.ok(chrome.includes('Kas<span className="text-[#49eacb]">Gate</span>'), "logo wordmark colour unchanged");
   const nav = src("lib/site-nav.ts");
-  for (const s of ["GateKeeper", "KasGate Pay", "Quickstart", "Agent Quickstart", "OpenAPI spec", "Docs", "Directory", "Beta Guide", "Dashboard"]) assert.ok(nav.includes('"' + s + '"'), s);
+  for (const s of ["GateKeeper", "KasGate Pay", "Quickstart", "Agent Quickstart", "OpenAPI spec", "Docs", "Directory", "Testnet Guide", "Dashboard"]) assert.ok(nav.includes('"' + s + '"'), s);
   assert.ok(src("components/site-chrome.tsx").includes("Get Started"));
   const dash = src("components/dashboard-client.tsx");
   assert.ok(dash.includes("data-dashboard-nav") && dash.includes("lg:flex-col"));

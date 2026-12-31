@@ -20,7 +20,7 @@ const PRIMARY_NAV_ALL: readonly NavLink[] = [
   { href: "/merchants", label: "Merchants" },
   { href: "/quickstart", label: "Quickstart" },
   { href: "/docs", label: "Docs" },
-  { href: "/beta", label: "Beta Guide" },
+  { href: "/beta", label: "Testnet Guide" },
 ];
 
 /** Desktop header, single row: GateKeeper, KasGate Pay, Directory, Merchants, Developers (dropdown), Sign in / Dashboard. */
@@ -37,7 +37,7 @@ const DEVELOPERS_NAV_ALL: readonly NavLink[] = [
   { href: "/openapi.json", label: "OpenAPI spec" },
   { href: "/llms.txt", label: "llms.txt" },
   { href: "/llms-full.txt", label: "llms-full.txt" },
-  { href: "/beta", label: "Beta Guide" },
+  { href: "/beta", label: "Testnet Guide" },
 ];
 export const DESKTOP_NAV_AFTER: readonly NavLink[] = [DASHBOARD_NAV];
 
@@ -50,7 +50,7 @@ const FOOTER_GROUPS_ALL: readonly { title: string; links: readonly NavLink[] }[]
       { href: "/merchants", label: "Merchants" },
       { href: "/directory", label: "Directory" },
       { href: "/docs/kasrelay", label: "KasRelay" },
-      { href: "/beta", label: "Beta" },
+      { href: "/beta", label: "Testnet" },
       { href: COUNTERPART_ORIGIN, label: NETWORK_SWITCH_LABEL },
     ],
   },
@@ -94,7 +94,7 @@ export const SUPPORT_EMAIL = "support@kasgate.app";
 export const LEGAL_EMAIL = "legal@kasgate.app";
 
 /**
- * /beta is the testnet-10 tester guide. Mainnet Beta is a live service, so its links are dropped from the header,
+ * /beta is the testnet-10 tester guide. Mainnet is a live service, so its links are dropped from the header,
  * mobile menu and footer on mainnet; testnet-10 keeps them unchanged.
  */
 const TESTNET_GUIDE_HREF = "/beta";

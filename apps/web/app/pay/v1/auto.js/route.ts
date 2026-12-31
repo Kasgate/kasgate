@@ -7,7 +7,7 @@ export const dynamic = "force-dynamic";
 const HEADERS = {
   "Content-Type": "application/javascript; charset=utf-8",
   "Access-Control-Allow-Origin": "*",
-  "Cache-Control": "public, max-age=300, stale-while-revalidate=3600",
+  "Cache-Control": "public, max-age=300, s-maxage=300, stale-while-revalidate=3600",
   "X-Content-Type-Options": "nosniff",
   "Cross-Origin-Resource-Policy": "cross-origin",
 };

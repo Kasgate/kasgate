@@ -169,7 +169,7 @@ export const RETIRED_RAIL_IDS: readonly SettlementRailId[] = ["usdt:trc20", "usd
 /** Rails listed on the site (every rail except the retired ones), live and coming-soon alike. */
 export const OFFERED_SETTLEMENT_RAILS: readonly SettlementRail[] = SETTLEMENT_RAILS.filter((r) => !RETIRED_RAIL_IDS.includes(r.id));
 /**
- * Mainnet Beta: every offered stablecoin rail is live (USDT on Base was the last coming-soon rail). Kept empty so a
+ * Mainnet: every offered stablecoin rail is live (USDT on Base was the last coming-soon rail). Kept empty so a
  * future rail can be shown as "Coming soon" again without new plumbing.
  */
 export const COMING_SOON_RAIL_IDS: readonly SettlementRailId[] = [];
@@ -220,7 +220,7 @@ export const RAIL_PICKER_RAILS: readonly SettlementRail[] = [
   ...COMING_SOON_RAIL_IDS.map((id) => SETTLEMENT_RAILS.find((r) => r.id === id)!),
 ];
 export const MAINNET_BETA_RAILS_TEXT =
-  "Direct KAS, USDC on Base, USDT on Base, USDT on BNB, and USDT on Solana live for Mainnet Beta.";
+  "Direct KAS, USDC on Base, USDT on Base, USDT on BNB, and USDT on Solana live on Mainnet.";
 export const DEFAULT_RAIL_ID: SettlementRailId = "usdc:base";
 
 export function isSettlementRailId(value: unknown): value is SettlementRailId {

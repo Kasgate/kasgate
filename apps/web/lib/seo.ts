@@ -1,7 +1,7 @@
 import type { Metadata, MetadataRoute } from "next";
 import { IS_TESTNET } from "./config";
 
-/** Public site origins. Mainnet Beta is kasgate.app; the free TN10 sandbox is testnet.kasgate.app. */
+/** Public site origins. Mainnet is kasgate.app; the free TN10 sandbox is testnet.kasgate.app. */
 export const MAINNET_SITE_URL = "https://kasgate.app";
 export const TESTNET_SITE_URL = "https://testnet.kasgate.app";
 export const MAINNET_GATEWAY_URL = "https://gw.kasgate.app";
@@ -181,7 +181,7 @@ function mainnetLlms(): string {
   return [
     "# KasGate",
     "",
-    "> KasGate Mainnet Beta is LIVE on kaspa:mainnet. KasGate offers two non-custodial payment products on Kaspa:",
+    "> KasGate is LIVE on kaspa:mainnet. KasGate offers two non-custodial payment products on Kaspa:",
     "> KasGate Pay (merchant checkout) and GateKeeper (HTTP 402 Payment Required pay-per-call APIs).",
     "",
     `- Website: ${site}`,
@@ -383,12 +383,12 @@ function testnetLlms(): string {
     "# KasGate (Testnet-10 sandbox)",
     "",
     "> This is the free KasGate sandbox on kaspa:testnet-10. Testnet KAS has no value; do not send mainnet funds here.",
-    `> KasGate Mainnet Beta is live on kaspa:mainnet at ${MAINNET_SITE_URL}.`,
+    `> KasGate is live on kaspa:mainnet at ${MAINNET_SITE_URL}.`,
     "",
     `- Website: ${site}`,
     `- Gateway: ${TESTNET_GATEWAY_URL}`,
     "- Network: kaspa:testnet-10 (address prefix kaspatest:)",
-    "- Mainnet Beta: " + MAINNET_SITE_URL + " (gateway " + MAINNET_GATEWAY_URL + ", API " + MAINNET_API_URL + ")",
+    "- Mainnet: " + MAINNET_SITE_URL + " (gateway " + MAINNET_GATEWAY_URL + ", API " + MAINNET_API_URL + ")",
     "",
     "## Where to look",
     "",
@@ -506,7 +506,7 @@ function testnetLlms(): string {
     `- ${site}/pay: KasGate Pay demo`,
     `- ${site}/gatekeeper: GateKeeper`,
     `- ${site}/quickstart: Quickstart for sellers and buyers`,
-    `- ${site}/beta: Testnet beta guide`,
+    `- ${site}/beta: Testnet guide`,
     ...DOC_PAGES.map(([path, label]) => `- ${site}${path}: ${label}`),
     `- ${site}/directory: API directory with one click Run Free Trial playground (POST ${TESTNET_GATEWAY_URL}/v1/directory/{slug}/playground-trial)`,
     `- ${site}/pay: KasGate Pay sandbox with an interactive checkout preview for merchants`,

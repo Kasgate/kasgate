@@ -42,12 +42,12 @@ export default function Private402DocsPage() {
         {IS_TESTNET ? (
           <span className="badge border-amber-800 bg-amber-950/50 font-mono text-amber-300">Testnet</span>
         ) : (
-          <span className="badge border-kas-800 bg-kas-900/30 font-mono text-kas-300">Mainnet Beta</span>
+          <span className="badge border-kas-800 bg-kas-900/30 font-mono text-kas-300">Mainnet</span>
         )}
       </div>
       <p className="mt-4 text-zinc-400">
         Private 402 encrypts the request and response bodies of a paid call between the buyer and the seller. KasGate passes the encrypted
-        bodies along without being able to read them. {IS_TESTNET ? "It is available on Kaspa testnet-10 only." : "It is not enabled for Mainnet Beta yet."}
+        bodies along without being able to read them. {IS_TESTNET ? "It is available on Kaspa testnet-10 only." : "It is not enabled for Mainnet yet."}
       </p>
 
       <h2 className="mt-10 text-xl font-medium text-zinc-100">What is hidden</h2>
@@ -70,7 +70,7 @@ export default function Private402DocsPage() {
 
       <h2 className="mt-10 text-xl font-medium text-zinc-100">{IS_TESTNET ? "Testnet only" : "Availability"}</h2>
       <p className="mt-3 text-sm text-zinc-400">
-        {IS_TESTNET ? "Private 402 runs on Kaspa testnet-10 only. Trying to turn it on elsewhere is refused. Payments use free testnet KAS, not real money." : "Private 402 is not enabled for Mainnet Beta yet; trying to turn it on is refused."} It can be turned on for any endpoint with a fixed KAS price, whether the endpoint is prepaid only or also accepts on-chain
+        {IS_TESTNET ? "Private 402 runs on Kaspa testnet-10 only. Trying to turn it on elsewhere is refused. Payments use free testnet KAS, not real money." : "Private 402 is not enabled for Mainnet yet; trying to turn it on is refused."} It can be turned on for any endpoint with a fixed KAS price, whether the endpoint is prepaid only or also accepts on-chain
         payments. USD-priced and metered endpoints can&apos;t use it.
       </p>
 
