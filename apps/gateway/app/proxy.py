@@ -86,6 +86,7 @@ from app.agent_budgets import (
     refund_agent_budget_debit,
     resolve_active_agent_key_identity,
 )
+from app.bazaar import endpoint_bazaar
 from app.bip340 import verify_schnorr
 from app.channel_gateway import (
     channel_offer_for,
@@ -506,7 +507,9 @@ def _error(
     accepts: list[dict[str, object]] | None = None
     if required is not None:
         out_headers[HEADER_PAYMENT_REQUIRED] = envelope.to_header() if envelope is not None else required.to_header()
-        accepts = [required.model_dump(mode="json", exclude_none=True)]
+        v1_offer: dict[str, object] = required.model_dump(mode="json", exclude_none=True)
+        v1_offer["maxTimeoutSeconds"] = required.maxTimeoutSeconds or get_settings().payment_max_age_seconds
+        accepts = [v1_offer]
         if offer is not None:
             accepts.append(offer.model_dump(mode="json"))
         if exact is not None:
@@ -516,6 +519,9 @@ def _error(
     extensions_body: dict[str, Any] | None = None
     if kasrelay is not None:
         extensions_body = {"kasgate": {"kasrelay": kasrelay.model_dump(mode="json")}}
+    if envelope is not None and envelope.extensions is not None and envelope.extensions.bazaar is not None:
+        extensions_body = extensions_body or {}
+        extensions_body["bazaar"] = envelope.extensions.bazaar
     try:
         content = X402ErrorBody.model_validate(
             {
@@ -531,6 +537,30 @@ def _error(
     except ValueError:
         content = {"error": error, "message": message}
     return JSONResponse(status_code=status_code, content=content, headers=out_headers)
+
+
+def _bazaar_is_subpath(request: Request, endpoint: Endpoint) -> bool:
+    prefix = f"{PROXY_PATH_PREFIX}/{endpoint.slug}"
+    path = request.url.path
+    return path.startswith(prefix + "/") and bool(path[len(prefix) + 1 :])
+
+
+def _bazaar_template(endpoint: Endpoint, request: Request) -> str:
+    if endpoint.slug != "gatekeeper":
+        return ""
+    from app.openapi_discovery import GATEKEEPER_SUBPATHS
+
+    parts = request.url.path.strip("/").split("/")
+    for method, template, _, _ in GATEKEEPER_SUBPATHS:
+        expected = template.strip("/").split("/")
+        if (
+            method == request.method.lower()
+            and len(parts) == len(expected)
+            and any("{" in item for item in expected)
+            and all(item.startswith("{") or item == actual for item, actual in zip(expected, parts, strict=True))
+        ):
+            return template
+    return ""
 
 
 def resource_url(request: Request) -> str:
@@ -1264,6 +1294,7 @@ async def issue_payment_challenge(
         extra=extra,
         fee_bps=endpoint_x402_fee_bps(endpoint.agent_roles),
     )
+    required = required.model_copy(update={"maxTimeoutSeconds": settings.payment_max_age_seconds})
     document: dict[str, object] = {
         "slug": endpoint.slug,
         "required": required.model_dump(mode="json", exclude_none=True),
@@ -1537,6 +1568,12 @@ async def _challenge_error(
         error=error,
         private402=private402_metadata(endpoint),
         kasrelay=kasrelay_meta,
+        bazaar=endpoint_bazaar(
+            endpoint,
+            request.method,
+            path=_bazaar_template(endpoint, request),
+            subpath=_bazaar_is_subpath(request, endpoint),
+        ),
     )
     response = _error(
         402,

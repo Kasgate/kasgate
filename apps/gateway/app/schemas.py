@@ -599,6 +599,7 @@ class PaymentRequired(X402Header):
     platformFee: PlatformFee
     nonce: Annotated[str, Field(pattern=NONCE_RE)]
     expiresAt: datetime
+    maxTimeoutSeconds: Annotated[int, Field(gt=0)] | None = Field(default=None, exclude_if=lambda value: value is None)
     extra: PaymentRequiredExtra | None = None
 
     @field_validator("payTo")
@@ -706,6 +707,7 @@ class KasGateV1Requirements(StrictModel):
     platformFee: PlatformFee
     nonce: Annotated[str, Field(pattern=NONCE_RE)]
     expiresAt: datetime
+    maxTimeoutSeconds: Annotated[int, Field(gt=0)] | None = Field(default=None, exclude_if=lambda value: value is None)
     extra: PaymentRequiredExtra | None = None
 
     @model_validator(mode="after")
@@ -718,7 +720,9 @@ class KasGateV1Requirements(StrictModel):
 
     @classmethod
     def from_required(cls, required: PaymentRequired) -> Self:
-        return cls.model_validate(required.model_dump(exclude={"x402Version"}))
+        data = required.model_dump(exclude={"x402Version"})
+        data["maxTimeoutSeconds"] = required.maxTimeoutSeconds or get_settings().payment_max_age_seconds
+        return cls.model_validate(data)
 
 
 AcceptsEntry = Annotated[ExactV2Requirements | KasGateV1Requirements, Field(discriminator="scheme")]
@@ -776,6 +780,7 @@ class EnvelopeExtensions(BaseModel):
 
     payment_identifier: PaymentIdentifierExtension | None = Field(default=None, alias="payment-identifier")
     kasgate: KasGateEnvelopeExtension | None = None
+    bazaar: dict[str, Any] | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class PaymentRequiredEnvelope(BaseModel):
@@ -806,6 +811,7 @@ class PaymentRequiredEnvelope(BaseModel):
     platformFee: PlatformFee
     nonce: Annotated[str, Field(pattern=NONCE_RE)]
     expiresAt: datetime
+    maxTimeoutSeconds: Annotated[int, Field(gt=0)] | None = Field(default=None, exclude_if=lambda value: value is None)
     extra: PaymentRequiredExtra | None = None
 
     @model_validator(mode="after")
@@ -821,7 +827,12 @@ class PaymentRequiredEnvelope(BaseModel):
         if bool(v2) != (self.extensions is not None and self.extensions.payment_identifier is not None):
             raise ValueError("the payment-identifier extension is advertised exactly when the exact entry is")
         extensions = self.extensions
-        if extensions is not None and extensions.payment_identifier is None and extensions.kasgate is None:
+        if (
+            extensions is not None
+            and extensions.payment_identifier is None
+            and extensions.kasgate is None
+            and extensions.bazaar is None
+        ):
             raise ValueError("extensions must carry at least one extension")
         if v2 and (v2[0].network != v1[0].network or v2[0].payTo != v1[0].payTo):
             raise ValueError("both bindings must pay the same merchant on the same network")
@@ -838,7 +849,11 @@ class PaymentRequiredEnvelope(BaseModel):
         error: str | None = None,
         private402: Private402Metadata | None = None,
         kasrelay: KasRelayChallengeMetadata | None = None,
+        bazaar: dict[str, Any] | None = None,
     ) -> Self:
+        required = required.model_copy(
+            update={"maxTimeoutSeconds": required.maxTimeoutSeconds or get_settings().payment_max_age_seconds}
+        )
         accepts: list[ExactV2Requirements | KasGateV1Requirements] = []
         if exact is not None:
             accepts.append(exact)
@@ -847,7 +862,7 @@ class PaymentRequiredEnvelope(BaseModel):
             x402Version=2,
             resource=ResourceInfo(url=resource_url, description=description),
             accepts=accepts,
-            extensions=_envelope_extensions(exact is not None, private402, kasrelay),
+            extensions=_envelope_extensions(exact is not None, private402, kasrelay, bazaar),
             error=error,
             **required.model_dump(exclude={"x402Version"}),
         )
@@ -885,8 +900,9 @@ def _envelope_extensions(
     with_identifier: bool,
     private402: Private402Metadata | None,
     kasrelay: KasRelayChallengeMetadata | None = None,
+    bazaar: dict[str, Any] | None = None,
 ) -> EnvelopeExtensions | None:
-    if not with_identifier and private402 is None and kasrelay is None:
+    if not with_identifier and private402 is None and kasrelay is None and bazaar is None:
         return None
     identifier = PaymentExtensions.required_identifier().payment_identifier if with_identifier else None
     kasgate = (
@@ -894,7 +910,7 @@ def _envelope_extensions(
         if private402 is not None or kasrelay is not None
         else None
     )
-    return EnvelopeExtensions(payment_identifier=identifier, kasgate=kasgate)
+    return EnvelopeExtensions(payment_identifier=identifier, kasgate=kasgate, bazaar=bazaar)
 
 
 class PaymentSignature(X402Header):
@@ -1989,6 +2005,8 @@ class DirectoryEntry(ListingReputationStats):
     proxy_url: str
     input_schema: dict[str, object] | None = None
     """JSON Schema of the listing's query parameters; never null in responses (built in schema or fallback)."""
+    maxTimeoutSeconds: Annotated[int, Field(gt=0)] | None = None
+    bazaar: dict[str, Any] | None = None
     example_url: str | None = None
     """Working sample call URL on this deployment's network; never null in responses."""
     prepaid_only: bool = False
@@ -2178,6 +2196,8 @@ class CatalogEndpoint(ListingReputationStats, StrictModel):
     schemes: list[str]
     paid_url: str
     input_schema: dict[str, object] | None = None
+    maxTimeoutSeconds: Annotated[int, Field(gt=0)] | None = None
+    bazaar: dict[str, Any] | None = None
     example_url: str | None = None
     prepaid_only: bool = False
     free_trial_calls: int = 0

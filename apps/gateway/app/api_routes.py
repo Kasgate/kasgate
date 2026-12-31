@@ -29,6 +29,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.bazaar import endpoint_bazaar
 from app.catalog_schemas import listing_example_url, listing_input_schema
 from app.channel_gateway import listing_channel_price_sompi
 from app.config import SOMPI_PER_KAS, X402_SCHEME, Settings, get_settings
@@ -1501,6 +1502,8 @@ async def _build_directory(session: AsyncSession, redis: Redis) -> DirectoryMani
                 allowed_methods=list(endpoint.allowed_methods),
                 proxy_url=f"{settings.public_base_url}{PROXY_PATH_PREFIX}/{endpoint.slug}",
                 input_schema=_listing_inputs(endpoint, settings)[0],
+                maxTimeoutSeconds=None if endpoint.prepaid_only else settings.payment_max_age_seconds,
+                bazaar=endpoint_bazaar(endpoint, (endpoint.allowed_methods or ["GET"])[0]),
                 example_url=_listing_inputs(endpoint, settings)[1],
                 prepaid_only=endpoint.prepaid_only,
                 free_trial_calls=endpoint.free_trial_calls,
@@ -1810,6 +1813,8 @@ def _catalog_item(
         ),
         paid_url=paid_url,
         input_schema=listing_input_schema(endpoint.slug, _endpoint_input_schema(endpoint)),
+        maxTimeoutSeconds=None if endpoint.prepaid_only else get_settings().payment_max_age_seconds,
+        bazaar=endpoint_bazaar(endpoint, (endpoint.allowed_methods or ["GET"])[0]),
         example_url=listing_example_url(endpoint.slug, get_settings(), _endpoint_example_url(endpoint)),
         prepaid_only=endpoint.prepaid_only,
         free_trial_calls=endpoint.free_trial_calls,

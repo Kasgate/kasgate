@@ -29,6 +29,7 @@ from fastapi.responses import JSONResponse, Response
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.bazaar import bazaar_extension, listing_output_schema
 from app.catalog_schemas import listing_example_url, listing_input_schema, openapi_query_parameters
 from app.config import Settings, get_settings
 from app.deps import get_sessionmaker
@@ -248,7 +249,19 @@ def payment_info(endpoint: ListedEndpoint) -> dict[str, Any]:
         price = {"mode": "dynamic"}
     else:
         price = {"mode": "fixed", "amount": _kas_decimal(endpoint.price_sompi)}
-    return {"offers": offers, "price": price, "protocols": protocols}
+    result: dict[str, Any] = {"offers": offers, "price": price, "protocols": protocols}
+    if not endpoint.prepaid_only:
+        settings = get_settings()
+        offer: dict[str, Any] = {
+            "scheme": "kaspa-exact-v1",
+            "network": settings.kaspa_network,
+            "asset": "KAS",
+            "maxTimeoutSeconds": settings.payment_max_age_seconds,
+        }
+        if amount is not None:
+            offer["amount"] = amount
+        result["accepts"] = [offer]
+    return result
 
 
 def _responses(method: str) -> dict[str, Any]:
@@ -321,15 +334,49 @@ def paid_operation(
         operation["description"] = description
     params = _path_parameters(path)
     query = openapi_query_parameters(endpoint.slug, get_settings()) if method in {"get", "head"} else []
+    input_schema = listing_input_schema(endpoint.slug)
+    output_schema = listing_output_schema(
+        endpoint.slug,
+        endpoint.name,
+        description if path != f"/p/{endpoint.slug}" else endpoint.description,
+        subpath=path != f"/p/{endpoint.slug}",
+    )
+    bazaar = bazaar_extension(
+        slug=endpoint.slug,
+        method=method,
+        input_schema=input_schema,
+        output_schema=output_schema,
+        path=path,
+    )
+    operation["x-bazaar"] = bazaar
+    if not query:
+        input_properties = bazaar["schema"]["properties"]["input"]["properties"]
+        query_schema = input_properties.get("queryParams", {})
+        query_props = query_schema.get("properties", {})
+        if isinstance(query_props, dict):
+            required = query_schema.get("required", [])
+            for name, prop in query_props.items():
+                query.append(
+                    {
+                        "name": name,
+                        "in": "query",
+                        "required": name in required,
+                        "schema": copy.deepcopy(prop),
+                    }
+                )
     if params or query:
         operation["parameters"] = [*params, *query]
-    operation["x-kasgate-input-schema"] = listing_input_schema(endpoint.slug)
+    operation["x-kasgate-input-schema"] = input_schema
     operation["x-kasgate-example-url"] = listing_example_url(endpoint.slug, get_settings())
+    operation["responses"]["200"]["content"]["application/json"]["schema"] = output_schema
     if method in METHODS_WITH_BODY:
+        body_schema = bazaar["schema"]["properties"]["input"]["properties"].get(
+            "body", {"type": "object", "additionalProperties": True}
+        )
         operation["requestBody"] = {
             "required": False,
             "description": "Forwarded to the seller upstream.",
-            "content": {"application/json": {"schema": {}}},
+            "content": {"application/json": {"schema": copy.deepcopy(body_schema)}},
         }
     return operation
 
@@ -400,6 +447,68 @@ def _declare_auth_modes(document: dict[str, Any]) -> None:
                 operation["security"] = [*security, {MERCHANT_API_KEY_SCHEME: []}]
 
 
+def _lift_embedded_definitions(document: dict[str, Any]) -> None:
+    """Move Pydantic definitions embedded in manual request or response bodies into OpenAPI components.
+
+    JSON Pointer references are resolved from the root of the whole document, never from the nested schema.
+    """
+
+    def lift(node: Any) -> None:
+        if isinstance(node, list):
+            for item in node:
+                lift(item)
+            return
+        if not isinstance(node, dict):
+            return
+        definitions = node.pop("$defs", None)
+        if isinstance(definitions, dict) and definitions:
+            schemas = document.setdefault("components", {}).setdefault("schemas", {})
+            mapping: dict[str, str] = {}
+
+            def rewrite(value: Any) -> Any:
+                if isinstance(value, list):
+                    return [rewrite(item) for item in value]
+                if not isinstance(value, dict):
+                    return value
+                result: dict[str, Any] = {}
+                for key, item in value.items():
+                    if key == "$ref" and isinstance(item, str) and item.startswith("#/$defs/"):
+                        old, sep, rest = item[len("#/$defs/") :].partition("/")
+                        if old in mapping:
+                            pointer = mapping[old].replace("~", "~0").replace("/", "~1")
+                            result[key] = "#/components/schemas/" + pointer + (sep + rest if sep else "")
+                            continue
+                    result[key] = rewrite(item)
+                return result
+
+            # Start with the original names; choose alternatives only when a different component already uses one.
+            for name in definitions:
+                mapping[name] = name
+            rewritten = {name: rewrite(value) for name, value in definitions.items()}
+            reserved = set(schemas) | set(definitions)
+            for name, value in rewritten.items():
+                if name in schemas and schemas[name] != value:
+                    index = 2
+                    candidate = f"{name}_{index}"
+                    while candidate in reserved:
+                        index += 1
+                        candidate = f"{name}_{index}"
+                    mapping[name] = candidate
+                    reserved.add(candidate)
+            rewritten = {name: rewrite(value) for name, value in definitions.items()}
+            for name, value in rewritten.items():
+                schemas[mapping[name]] = value
+            replaced = rewrite({key: value for key, value in node.items()})
+            node.clear()
+            node.update(replaced)
+        elif definitions is not None:
+            node["$defs"] = definitions
+        for value in list(node.values()):
+            lift(value)
+
+    lift(document)
+
+
 def enrich_document(base: dict[str, Any], settings: Settings, listed: list[ListedEndpoint] | None) -> dict[str, Any]:
     document = copy.deepcopy(base)
     info = document.setdefault("info", {})
@@ -415,6 +524,7 @@ def enrich_document(base: dict[str, Any], settings: Settings, listed: list[Liste
         paths = document.setdefault("paths", {})
         for path, item in build_paid_paths(listed).items():
             paths.setdefault(path, item)
+    _lift_embedded_definitions(document)
     return document
 
 
