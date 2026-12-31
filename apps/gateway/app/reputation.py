@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict
 from sqlalchemy import delete, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import get_settings
@@ -139,6 +140,16 @@ class _Tally:
         return sum(1 for n in self.payer_calls.values() if n >= MIN_CALLS_FOR_DISTINCT_PAYER)
 
 
+def _is_lock_timeout(exc: DBAPIError) -> bool:
+    original = exc.orig
+    codes = (
+        getattr(original, "sqlstate", None),
+        getattr(original, "pgcode", None),
+        getattr(getattr(original, "__cause__", None), "sqlstate", None),
+    )
+    return "55P03" in codes
+
+
 async def recompute_reputation(maker: async_sessionmaker[AsyncSession], *, now: datetime | None = None) -> int:
     """Rebuild every seller_reputation row from the source tables; returns the number of rows written."""
     settings = get_settings()
@@ -146,7 +157,19 @@ async def recompute_reputation(maker: async_sessionmaker[AsyncSession], *, now: 
     async with maker() as session:
         if session.get_bind().dialect.name == "postgresql":
             # Serialize before reading source data so a waiting worker computes the latest state.
-            await session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": _RECOMPUTE_LOCK_KEY})
+            previous_timeout = str(await session.scalar(text("SELECT current_setting('lock_timeout')")))
+            await session.execute(text("SET LOCAL lock_timeout = '30s'"))
+            try:
+                await session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": _RECOMPUTE_LOCK_KEY})
+            except DBAPIError as exc:
+                if not _is_lock_timeout(exc):
+                    raise
+                await session.rollback()
+                logger.warning("reputation recompute skipped: timed out waiting for the advisory lock")
+                return 0
+            await session.execute(
+                text("SELECT set_config('lock_timeout', :previous, true)"), {"previous": previous_timeout}
+            )
         moment = now or datetime.now(UTC)
         since = moment - timedelta(days=WINDOW_DAYS)
         counted = (
