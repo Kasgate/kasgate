@@ -592,10 +592,111 @@ async def _receipt_or_error(
     return receipt_payload(record)
 
 
+_RECEIPT_OPENAPI_DESCRIPTION = (
+    "The response includes refund_status (none, partial or full) and refunds, a list of completed refunds ordered by "
+    "completion time. Each refund has refund_id, status (completed), asset (KAS, USDC or USDT), chain (kaspa, base or"
+    " bnb), amount_base_units (integer string: sompi for KAS, millionths for USDC and USDT), txid and completed_at "
+    "(ISO 8601 UTC). Refunds awaiting payout and recipient addresses are never included."
+)
+_RECEIPT_OPENAPI_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "additionalProperties": True,
+    "properties": {
+        "refund_status": {
+            "type": "string",
+            "enum": ["none", "partial", "full"],
+            "description": (
+                "Refund state from completed refunds only: none when no refund is completed, partial when some value "
+                "is refunded, and full when completed refunds cover the order total in KAS or in USD."
+            ),
+        },
+        "refunds": {
+            "type": "array",
+            "description": (
+                "Completed refunds, ordered by completion time. Empty when there are no completed refunds. Refunds "
+                "awaiting payout are not listed. Recipient addresses are never included."
+            ),
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "refund_id": {
+                        "type": "string",
+                        "pattern": "^rfd_[0-9a-f]{32}$",
+                        "description": "Refund identifier.",
+                    },
+                    "status": {
+                        "type": "string",
+                        "enum": ["completed"],
+                        "description": "Always completed in this public list.",
+                    },
+                    "asset": {
+                        "type": "string",
+                        "enum": ["KAS", "USDC", "USDT"],
+                        "description": "Asset paid to the buyer.",
+                    },
+                    "chain": {
+                        "type": "string",
+                        "enum": ["kaspa", "base", "bnb"],
+                        "description": "Chain of the refund payout: kaspa for KAS, base or bnb for stablecoins.",
+                    },
+                    "amount_base_units": {
+                        "type": "string",
+                        "pattern": "^[0-9]+$",
+                        "description": (
+                            "Refunded amount as an integer string: sompi for KAS (8 decimals), millionths for USDC "
+                            "and USDT (6 decimals)."
+                        ),
+                    },
+                    "txid": {
+                        "type": "string",
+                        "description": "Payout transaction hash. A sandbox reference for a simulated TN10 refund.",
+                    },
+                    "completed_at": {
+                        "type": "string",
+                        "format": "date-time",
+                        "description": "ISO 8601 UTC time when the refund completed.",
+                    },
+                },
+                "required": ["refund_id", "status", "asset", "chain", "amount_base_units", "txid", "completed_at"],
+            },
+        },
+        "fiat_currency": {
+            "type": ["string", "null"],
+            "description": "ISO 4217 currency code of the merchant price when quoted in a local currency.",
+        },
+        "fiat_amount": {
+            "type": ["string", "null"],
+            "description": "Order total in fiat_currency as a decimal string.",
+        },
+        "usd_fiat_rate": {
+            "type": ["string", "null"],
+            "description": "Locked USD per 1 unit of fiat_currency at checkout.",
+        },
+        "settlement_currency": {
+            "type": ["string", "null"],
+            "description": "Settlement currency for stablecoin rails (USD).",
+        },
+        "settlement_currency_note": {
+            "type": ["string", "null"],
+            "description": "Note explaining USD pegged stablecoin settlement when priced in non-USD fiat.",
+        },
+    },
+    "required": ["refund_status", "refunds"],
+}
+
+
 @router.get(
     "/receipts/{session_id}",
     summary="Buyer tax receipt of a settled KasGate Pay order (JSON)",
+    description=_RECEIPT_OPENAPI_DESCRIPTION,
     dependencies=[Depends(limit_by_ip(RATE_LIMIT_BUYER_TAX_RECEIPT))],
+    responses={
+        200: {
+            "description": "The buyer tax receipt",
+            "content": {"application/json": {"schema": _RECEIPT_OPENAPI_SCHEMA}},
+        }
+    },
 )
 async def get_buyer_tax_receipt(
     session_id: str,

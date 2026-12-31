@@ -173,7 +173,7 @@ async def test_csv_appends_fields_and_leaves_orders_and_legacy_refunds_blank(
 
 def test_refund_rate_migration_is_single_head_after_agent_listings() -> None:
     scripts = ScriptDirectory.from_config(alembic_config("postgresql+asyncpg://unused/unused"))
-    assert scripts.get_heads() == ["0043_merchant_local_currency"]
+    assert scripts.get_heads() == ["0043_filing_currency"]
     revision = scripts.get_revision("0042_refund_kas_usd_rate")
     assert revision is not None
     assert revision.down_revision == "0041_agent_listing_type"
