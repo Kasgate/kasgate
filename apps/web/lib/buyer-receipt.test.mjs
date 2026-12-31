@@ -975,14 +975,256 @@ test("dashboard order preview uses the item or product name and falls back to Pa
   assert.equal(fromPayOrder(defaulted).line_items[0].name, "Payment");
   const unavailable = await withPublicReceiptItemNames(previewOrder, async () => new Response("", { status: 404 }));
   assert.equal(fromPayOrder(unavailable).line_items[0].name, "Payment");
-  await withPublicReceiptItemNames({ ...previewOrder, item_name: "Demo coffee" }, async () => {
+  let completeCalls = 0;
+  await withPublicReceiptItemNames({
+    ...previewOrder,
+    item_name: "Demo coffee",
+    receipt_proof: { gateway_signature: "ab".repeat(64) },
+  }, async () => {
+    completeCalls += 1;
     throw new Error("should not fetch");
   });
+  assert.equal(completeCalls, 0);
   assert.equal(calls, 2);
 
   const rendered = renderPreview([fromPayOrder(enriched), fromPayOrder(previewOrder)]);
   assert.ok(rendered[0].includes("Demo coffee"));
   assert.ok(rendered[1].includes(">Payment<"));
+});
+
+const mainnetReceipt = {
+  "session_id": "pay_2ade8b25a6e245118c19d5e2362ea75d",
+  "order_id": "link-3ku26clr14",
+  "invoice_id": null,
+  "receipt_id": "rcpt_e5a4a62c137a01ae8a512eb02ad6224d",
+  "network": "kaspa:mainnet",
+  "status": "settled",
+  "merchant_name": "KasGate Demo Store",
+  "created_at": "2026-12-31T10:20:18.649040Z",
+  "settled_at": "2026-12-31T10:20:18.060000Z",
+  "rate_locked_at": "2026-12-31T10:18:03.532000Z",
+  "amount_usd": "0.02",
+  "kas_amount": "0.90629145",
+  "gross_sompi": "90629145",
+  "kas_usd_rate": "0.02211659",
+  "platform_fee_kas": "0.00000000",
+  "platform_fee_usd": "0.00",
+  "net_settlement_kas": "0.90629145",
+  "net_settlement_usd": "0.02",
+  "settlement_asset": "KAS",
+  "settlement_chain": "kaspa",
+  "rail": "kas:kaspa",
+  "line_items": [
+    {
+      "name": "Demo coffee",
+      "quantity": 1,
+      "unit_price_usd": "0.02",
+      "total_usd": "0.02",
+      "sku": null
+    }
+  ],
+  "kaspa_input_tx": {
+    "txid": "6ec9ad4fe671b09d7d7ca7fc3f4d55101806cd9212df87a4fb27475e8ea5a8fa",
+    "explorer_url": "https://explorer.kaspa.org/txs/6ec9ad4fe671b09d7d7ca7fc3f4d55101806cd9212df87a4fb27475e8ea5a8fa"
+  },
+  "payout_tx": null,
+  "signed_receipt": {
+    "signed": true,
+    "receipt_id": "rcpt_e5a4a62c137a01ae8a512eb02ad6224d",
+    "key_id": "1fec11980cf4cc47dbd2138e912b2fbdf4f5d0bd1297f25fd5565ef2a055d291",
+    "signature": "f06002b49c8d8039752a676fa7921b254c609e2798dbe6ad65ce0c64467d88752c631b5b9a69627ede27035f17cdfeecb8538cd3e0a8d2a9c3f777ddd48232de",
+    "keys_url": "https://gw.kasgate.app/.well-known/kasgate-keys.json",
+    "receipt_url": "https://gw.kasgate.app/v1/receipts/6ec9ad4fe671b09d7d7ca7fc3f4d55101806cd9212df87a4fb27475e8ea5a8fa",
+    "proof": {
+      "txid": "6ec9ad4fe671b09d7d7ca7fc3f4d55101806cd9212df87a4fb27475e8ea5a8fa",
+      "key_id": "1fec11980cf4cc47dbd2138e912b2fbdf4f5d0bd1297f25fd5565ef2a055d291",
+      "scheme": "kasgate-receipt-v2",
+      "network": "kaspa:mainnet",
+      "settled_at": "2026-12-31T10:20:18.060Z",
+      "endpoint_slug": "pay-unverified/ed243606-3c97-4ec0-8603-d9dd33bcbcea",
+      "gateway_origin": "https://gw.kasgate.app",
+      "request_sha256": "32ba9fd0e871f387611b60a61e8697c54cf19508190dc52deeb9f675db3a68fe",
+      "response_sha256": "4cc722e478248b172c2b7a288b3e8843ae3ebc00ac004cfb9479d8048f00baf8",
+      "response_status": 200,
+      "gateway_signature": "f06002b49c8d8039752a676fa7921b254c609e2798dbe6ad65ce0c64467d88752c631b5b9a69627ede27035f17cdfeecb8538cd3e0a8d2a9c3f777ddd48232de"
+    }
+  }
+};
+const mainnetOrder = {
+  "session_id": "pay_2ade8b25a6e245118c19d5e2362ea75d",
+  "order_id": "link-3ku26clr14",
+  "invoice_id": null,
+  "network": "kaspa:mainnet",
+  "status": "settled",
+  "reconciliation_status": "reconciled",
+  "demo": false,
+  "rail": "kas:kaspa",
+  "settlement_asset": "KAS",
+  "settlement_chain": "kaspa",
+  "amount_usd": "0.02",
+  "kas_amount": "0.90629145",
+  "gross_sompi": "90629145",
+  "kas_usd_rate": "0.02211659",
+  "line_items": null,
+  "kas_tx_id": "6ec9ad4fe671b09d7d7ca7fc3f4d55101806cd9212df87a4fb27475e8ea5a8fa",
+  "settlement_tx_hash": "6ec9ad4fe671b09d7d7ca7fc3f4d55101806cd9212df87a4fb27475e8ea5a8fa",
+  "receipt_id": "rcpt_e5a4a62c137a01ae8a512eb02ad6224d",
+  "receipt_proof": {
+    "txid": "6ec9ad4fe671b09d7d7ca7fc3f4d55101806cd9212df87a4fb27475e8ea5a8fa",
+    "key_id": "1fec11980cf4cc47dbd2138e912b2fbdf4f5d0bd1297f25fd5565ef2a055d291",
+    "scheme": "kasgate-receipt-v2",
+    "network": "kaspa:mainnet",
+    "settled_at": "2026-12-31T10:20:18.060Z",
+    "endpoint_slug": "pay-unverified/ed243606-3c97-4ec0-8603-d9dd33bcbcea",
+    "gateway_origin": "https://gw.kasgate.app",
+    "request_sha256": "32ba9fd0e871f387611b60a61e8697c54cf19508190dc52deeb9f675db3a68fe",
+    "response_sha256": "4cc722e478248b172c2b7a288b3e8843ae3ebc00ac004cfb9479d8048f00baf8",
+    "response_status": 200,
+    "gateway_signature": "f06002b49c8d8039752a676fa7921b254c609e2798dbe6ad65ce0c64467d88752c631b5b9a69627ede27035f17cdfeecb8538cd3e0a8d2a9c3f777ddd48232de"
+  },
+  "itemized_receipt": {
+    "scheme": "kasgate-pay-itemized-receipt-v1",
+    "network": "kaspa:mainnet",
+    "key_id": "1fec11980cf4cc47dbd2138e912b2fbdf4f5d0bd1297f25fd5565ef2a055d291",
+    "receipt_id": "rcpt_e5a4a62c137a01ae8a512eb02ad6224d",
+    "session_id": "pay_2ade8b25a6e245118c19d5e2362ea75d",
+    "line_items": [],
+    "signature": "5c0682d691834bf5b5e114caf52ac2bd13ba28076d019393a878018ed4c689a120e18075848fd7ef9cae198ab6d67c2ea3cb00a77bf4f63544b4559d4b672ed3"
+  }
+};
+
+test("Mainnet dashboard preview fills the item and signature from the public receipt", async () => {
+  const order = structuredClone(mainnetOrder);
+  const snapshot = structuredClone(order);
+  const calls = [];
+  const fetcher = async (url, init) => {
+    calls.push({ url, init });
+    return new Response(JSON.stringify(mainnetReceipt), {
+      status: 200,
+      headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+    });
+  };
+
+  const enriched = await withPublicReceiptItemNames(order, fetcher);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, "/api/pay/receipts/pay_2ade8b25a6e245118c19d5e2362ea75d");
+  assert.equal(calls[0].init.cache, "no-store");
+  const preview = fromPayOrder(enriched, "KasGate Demo Store", "https://gw.kasgate.app");
+  assert.equal(preview.line_items[0].name, "Demo coffee");
+  assert.equal(preview.signed_receipt.signature, mainnetReceipt.signed_receipt.signature);
+  assert.equal(preview.signed_receipt.key_id, mainnetReceipt.signed_receipt.key_id);
+  assert.equal(preview.payout_tx, null);
+  assert.deepEqual(order, snapshot);
+  assert.deepEqual(enriched.itemized_receipt, snapshot.itemized_receipt);
+  assert.deepEqual(enriched.receipt_proof, snapshot.receipt_proof);
+
+  const [html] = renderPreview([preview]);
+  assert.ok(html.includes("Demo coffee"));
+  const signature = mainnetReceipt.signed_receipt.signature;
+  assert.ok(html.includes(signature.slice(0, 14) + "..." + signature.slice(-12)));
+});
+
+test("Mainnet dashboard preview fetches each missing field independently", async () => {
+  for (const merchantProof of [null, {}, { key_id: mainnetReceipt.signed_receipt.key_id }]) {
+    const order = { ...structuredClone(mainnetOrder), item_name: "Merchant coffee", receipt_proof: merchantProof };
+    let calls = 0;
+    const enriched = await withPublicReceiptItemNames(order, async () => {
+      calls += 1;
+      return new Response(JSON.stringify(mainnetReceipt));
+    });
+    assert.equal(calls, 1);
+    const preview = fromPayOrder(enriched, null, "https://gw.kasgate.app");
+    assert.equal(preview.line_items[0].name, "Merchant coffee");
+    assert.equal(preview.signed_receipt.signed, true);
+    assert.equal(preview.signed_receipt.signature, mainnetReceipt.signed_receipt.signature);
+    assert.equal(preview.signed_receipt.receipt_url, mainnetReceipt.signed_receipt.receipt_url);
+  }
+
+  const noItems = { ...structuredClone(mainnetReceipt), line_items: [] };
+  const withoutProof = { ...structuredClone(mainnetOrder), receipt_proof: null };
+  const signatureOnly = await withPublicReceiptItemNames(withoutProof, async () => new Response(JSON.stringify(noItems)));
+  assert.equal(fromPayOrder(signatureOnly).signed_receipt.signature, mainnetReceipt.signed_receipt.signature);
+  assert.equal(fromPayOrder(signatureOnly).line_items[0].name, "Payment");
+
+  const unsigned = { ...structuredClone(mainnetReceipt), signed_receipt: { signed: false, signature: null, proof: null } };
+  const itemOnly = await withPublicReceiptItemNames(withoutProof, async () => new Response(JSON.stringify(unsigned)));
+  assert.equal(fromPayOrder(itemOnly).line_items[0].name, "Demo coffee");
+  assert.equal(fromPayOrder(itemOnly).signed_receipt.signature, null);
+  assert.equal(fromPayOrder(itemOnly).signed_receipt.signed, false);
+
+  const nested = structuredClone(mainnetReceipt);
+  delete nested.signed_receipt.signature;
+  const fromProof = await withPublicReceiptItemNames(withoutProof, async () => new Response(JSON.stringify(nested)));
+  assert.equal(fromPayOrder(fromProof).signed_receipt.signature, mainnetReceipt.signed_receipt.proof.gateway_signature);
+
+  // The public signature replaces neither an existing legacy signature nor the separate itemized receipt signature.
+  const existing = {
+    ...structuredClone(mainnetOrder),
+    receipt_proof: { ...mainnetOrder.receipt_proof, signature: "existing-signature" },
+  };
+  const preserved = await withPublicReceiptItemNames(existing, async () => new Response(JSON.stringify(mainnetReceipt)));
+  assert.equal(fromPayOrder(preserved).signed_receipt.signature, "existing-signature");
+});
+
+test("dashboard receipt fallback rejects mismatched data and keeps existing fallbacks on errors", async () => {
+  const order = { ...structuredClone(mainnetOrder), receipt_proof: null };
+  const variants = [
+    { ...mainnetReceipt, session_id: VALID_SESSION_ID },
+    { ...mainnetReceipt, network: "kaspa:testnet-10" },
+    { ...mainnetReceipt, signed_receipt: { ...mainnetReceipt.signed_receipt, receipt_id: "rcpt_other" }, line_items: [] },
+    { ...mainnetReceipt, signed_receipt: { ...mainnetReceipt.signed_receipt, signature: { value: "bad" }, proof: null }, line_items: [] },
+  ];
+  for (const data of variants) {
+    const out = await withPublicReceiptItemNames(order, async () => new Response(JSON.stringify(data)));
+    assert.deepEqual(out, order);
+  }
+  for (const fetcher of [
+    async () => new Response("", { status: 404 }),
+    async () => new Response("", { status: 429 }),
+    async () => new Response("not json"),
+    async () => { throw new TypeError("Failed to fetch"); },
+  ]) {
+    const out = await withPublicReceiptItemNames(order, fetcher);
+    assert.deepEqual(out, order);
+  }
+  let calls = 0;
+  await withPublicReceiptItemNames({ ...order, status: "pending", reconciliation_status: "pending" }, async () => {
+    calls += 1;
+    return new Response(JSON.stringify(mainnetReceipt));
+  });
+  assert.equal(calls, 0);
+});
+
+test("dashboard receipt fallback renders public receipt values as escaped text", async () => {
+  const data = structuredClone(mainnetReceipt);
+  data.line_items[0].name = '<img src=x onerror="alert(1)"><script>alert(2)<\/script>';
+  data.signed_receipt.signature = '<svg/onload=alert(3)>';
+  data.signed_receipt.receipt_url = "javascript:alert(4)";
+  const order = { ...structuredClone(mainnetOrder), receipt_proof: null };
+  const enriched = await withPublicReceiptItemNames(order, async () => new Response(JSON.stringify(data)));
+  const preview = fromPayOrder(enriched, null, "https://gw.kasgate.app");
+  assert.equal(preview.signed_receipt.receipt_url, null);
+  const [html] = renderPreview([preview]);
+  assert.ok(html.includes("&lt;img"));
+  assert.ok(html.includes("&lt;script&gt;"));
+  assert.ok(html.includes("&lt;svg/onload=alert(3)&gt;"));
+  assert.ok(!html.includes("<img src=x"));
+  assert.ok(!html.includes("<script>alert(2)<\/script>"));
+  assert.ok(!html.includes("<svg/onload=alert(3)>"));
+  assert.ok(!html.includes("javascript:alert"));
+});
+
+test("dashboard receipt fallback preserves signed itemized receipts and replaces gateway default names", async () => {
+  const order = {
+    ...structuredClone(mainnetOrder),
+    itemized_receipt: {
+      ...structuredClone(mainnetOrder.itemized_receipt),
+      line_items: [{ name: "KasGate Pay purchase", quantity: 1, unit_usd: "0.02" }],
+    },
+  };
+  const enriched = await withPublicReceiptItemNames(order, async () => new Response(JSON.stringify(mainnetReceipt)));
+  assert.equal(fromPayOrder(enriched).line_items[0].name, "Demo coffee");
+  assert.equal(enriched.itemized_receipt.line_items[0].name, "KasGate Pay purchase");
 });
 
 test("dashboard sales summary shows exactly eight KAS decimals", () => {

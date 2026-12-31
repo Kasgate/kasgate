@@ -652,8 +652,12 @@ export function fromPayOrder(
   const orderItems = hasLineItems(order.line_items) ? order.line_items : itemized?.line_items;
 
   const signedPath = payOrderSignedReceiptHref(order);
-  const proof = asRecord((order as { receipt_proof?: unknown }).receipt_proof);
-  const signed = Boolean(signedPath) || Boolean(proof && Object.keys(proof).length > 0);
+  const merchantProof = asRecord((order as { receipt_proof?: unknown }).receipt_proof);
+  const publicSigned = asRecord(order.public_signed_receipt);
+  const merchantSignature = merchantOrderSignature(order);
+  const fallbackSigned = merchantSignature ? null : publicSigned;
+  const proof = fallbackSigned ? asRecord(fallbackSigned.proof) : merchantProof;
+  const signed = Boolean(signedPath) || Boolean(merchantProof && Object.keys(merchantProof).length > 0) || Boolean(fallbackSigned);
 
   return {
     session_id: order.session_id,
@@ -701,32 +705,51 @@ export function fromPayOrder(
       : null,
     signed_receipt: {
       signed,
-      receipt_id: asNonEmptyString(order.receipt_id),
-      key_id: asNonEmptyString(proof?.key_id),
-      signature: asNonEmptyString(proof?.signature),
+      receipt_id: asNonEmptyString(order.receipt_id) ?? asNonEmptyString(fallbackSigned?.receipt_id),
+      key_id: asNonEmptyString(fallbackSigned?.key_id) ?? asNonEmptyString(proof?.key_id) ?? asNonEmptyString(merchantProof?.key_id),
+      signature: merchantSignature ?? asNonEmptyString(fallbackSigned?.signature),
       keys_url: safeGatewayPublicUrl("/.well-known/kasgate-keys.json", gatewayBase),
-      receipt_url: signedPath ? safeGatewayPublicUrl(signedPath, gatewayBase) : null,
+      receipt_url: signedPath
+        ? safeGatewayPublicUrl(signedPath, gatewayBase)
+        : fallbackSigned
+          ? safeGatewayPublicUrl(fallbackSigned.receipt_url, gatewayBase)
+          : null,
       proof,
     },
   };
 }
 
+function merchantOrderSignature(order: PayOrder): string | null {
+  const proof = asRecord(order.receipt_proof);
+  // Gateway receipt proofs store the settlement signature in gateway_signature.
+  return asNonEmptyString(proof?.signature) ?? itemText(proof?.gateway_signature);
+}
+
+const DEFAULT_PUBLIC_ITEM_NAME = "KasGate Pay purchase";
+
+function orderItemName(value: string | null): string | null {
+  return value === DEFAULT_PUBLIC_ITEM_NAME ? null : value;
+}
+
 /**
  * The merchant order list does not always include item names (for example a payment link title).
- * The public receipt of the same session has them, so fill in missing names from it.
+ * The public receipt of the same session has them, along with the signed receipt, so fill in missing fields from it.
  */
 export async function withPublicReceiptItemNames(order: PayOrder, fetcher: typeof fetch = fetch): Promise<PayOrder> {
   if (!isOrderSettled(order) || !isValidPaySessionId(order.session_id)) return order;
   const itemized = asRecord(order.itemized_receipt);
   const own = hasLineItems(order.line_items) ? order.line_items : itemized?.line_items;
-  const fallback = payOrderItemName(order);
-  const missing = hasLineItems(own)
+  const fallback = orderItemName(payOrderItemName(order));
+  const ownName = (rec: Record<string, unknown>): string | null => orderItemName(detailedItemName(rec));
+  const missingItems = hasLineItems(own)
     ? own.some((item) => {
         const rec = asRecord(item);
-        return rec !== null && !detailedItemName(rec) && !fallback;
+        return rec !== null && !ownName(rec) && !fallback;
       })
     : !fallback;
-  if (!missing) return order;
+  const existingPublic = asRecord(order.public_signed_receipt);
+  const missingSignature = !merchantOrderSignature(order) && !itemText(existingPublic?.signature);
+  if (!missingItems && !missingSignature) return order;
 
   try {
     const response = await fetcher("/api/pay/receipts/" + encodeURIComponent(order.session_id), {
@@ -735,34 +758,70 @@ export async function withPublicReceiptItemNames(order: PayOrder, fetcher: typeo
     });
     if (!response.ok) return order;
     const data = asRecord(await response.json());
-    if (!data || data.session_id !== order.session_id || !hasLineItems(data.line_items)) return order;
+    if (!data || data.session_id !== order.session_id) return order;
+    const orderNetwork = itemText(order.network);
+    const publicNetwork = itemText(data.network);
+    if (orderNetwork && publicNetwork && orderNetwork !== publicNetwork) return order;
+
+    let result: PayOrder = order;
+    if (missingSignature) {
+      const signedReceipt = asRecord(data.signed_receipt);
+      const publicProof = asRecord(signedReceipt?.proof);
+      const signature =
+        itemText(signedReceipt?.signature) ??
+        itemText(publicProof?.signature) ??
+        itemText(publicProof?.gateway_signature);
+      const orderReceiptId = itemText(order.receipt_id);
+      const publicReceiptId = itemText(signedReceipt?.receipt_id) ?? itemText(data.receipt_id);
+      const sameReceipt = !orderReceiptId || !publicReceiptId || orderReceiptId === publicReceiptId;
+      const proofNetwork = itemText(publicProof?.network);
+      if (
+        signedReceipt?.signed === true &&
+        signature &&
+        sameReceipt &&
+        (!orderNetwork || !proofNetwork || orderNetwork === proofNetwork)
+      ) {
+        // Keep the merchant's original signed objects unchanged for exports and verification.
+        result = {
+          ...result,
+          public_signed_receipt: {
+            signature,
+            receipt_id: publicReceiptId,
+            key_id: itemText(signedReceipt.key_id) ?? itemText(publicProof?.key_id),
+            receipt_url: itemText(signedReceipt.receipt_url),
+            proof: publicProof,
+          },
+        };
+      }
+    }
+
+    if (!missingItems || !hasLineItems(data.line_items)) return result;
     const publicItems = data.line_items.map(asRecord).filter((item): item is Record<string, unknown> => item !== null);
     // The gateway substitutes this label when the session has no item name.
     const publicName = (item: Record<string, unknown> | undefined): string | null => {
-      const name = item ? detailedItemName(item) : null;
-      return name === "KasGate Pay purchase" ? null : name;
+      return item ? orderItemName(detailedItemName(item)) : null;
     };
 
     if (hasLineItems(own)) {
       const items = own.map((item, index) => {
         const rec = asRecord(item);
-        if (!rec || detailedItemName(rec)) return item;
+        if (!rec || ownName(rec)) return item;
         const name = publicName(publicItems[index]);
         return name ? { ...rec, name } : item;
       });
-      if (hasLineItems(order.line_items)) return { ...order, line_items: items as PayOrder["line_items"] };
-      return { ...order, itemized_receipt: { ...order.itemized_receipt, line_items: items as NonNullable<PayOrder["line_items"]> } };
+      return { ...result, line_items: items as PayOrder["line_items"] };
     }
     if (publicItems.length === 1) {
       const name = publicName(publicItems[0]);
-      return name ? { ...order, item_name: name } : order;
+      return name ? { ...result, item_name: name } : result;
     }
     if (publicItems.some((item) => publicName(item))) {
       return {
-        ...order,
+        ...result,
         line_items: publicItems.map((item) => ({ ...item, name: publicName(item) ?? "Payment" })) as unknown as PayOrder["line_items"],
       };
     }
+    return result;
   } catch {
     // Keep the dashboard order and its existing fallback when the public receipt is unavailable.
   }
