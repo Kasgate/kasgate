@@ -47,7 +47,21 @@ import {
   ProtocolError,
 } from "./protocol.js";
 import { parseSompiString, sompiToKas } from "./sompi.js";
+import {
+  agentBudgetKeyHash,
+  agentBudgetKeyPrefix,
+  learnServerLimitsFromRejection,
+  loadAgentCapsConfig,
+  lookupAgentCaps,
+  parseServerAgentBudgetList,
+  stricterCap,
+  AGENT_BUDGET_KEYS_PATH,
+  type AgentCapsConfig,
+  type CapSource,
+  type ServerAgentBudgetLimits,
+} from "./agent-caps.js";
 import type { SpendLedger } from "./storage.js";
+import type { SpendLedgerEntry } from "./types.js";
 import {
   NETWORK_CONFIG,
   type DirectoryEntry,
@@ -141,6 +155,10 @@ export interface KasGateAgentClientOptions {
   kaspaApiUrl?: string;
   fetch?: FetchLike;
   paymentProvider?: PaymentSettlementProvider;
+  /** Environment used to load operator per agent caps (defaults to process.env). */
+  env?: NodeJS.ProcessEnv;
+  /** Optional preloaded per agent caps config (overrides env loading). */
+  agentCaps?: AgentCapsConfig;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -195,6 +213,10 @@ export class KasGateAgentClient {
   readonly #fetch: FetchLike;
   readonly #customPaymentProvider: PaymentSettlementProvider | null;
   readonly #agentBudgetKey: string | null;
+  readonly #agentCaps: AgentCapsConfig;
+  readonly #explicitGlobalCaps: boolean;
+  #serverLimits: ServerAgentBudgetLimits | null = null;
+  #serverLimitsDay: string | null = null;
 
   constructor(options: KasGateAgentClientOptions) {
     this.key = options.key;
@@ -215,6 +237,14 @@ export class KasGateAgentClient {
     this.#customPaymentProvider = options.paymentProvider ?? null;
     this.#agentBudgetKey =
       options.agentBudgetKey !== undefined ? validateAgentBudgetKey(options.agentBudgetKey) : null;
+    const env = options.env ?? process.env;
+    this.#agentCaps = options.agentCaps ?? loadAgentCapsConfig(env, options.ledger.filePath);
+    this.#explicitGlobalCaps = [
+      "KASGATE_MAX_PER_CALL_KAS",
+      "KASGATE_MAX_PER_PAYMENT_KAS",
+      "KASGATE_DAILY_LIMIT_KAS",
+      "KASGATE_DAILY_CAP_KAS",
+    ].some((name) => env[name] !== undefined);
   }
 
   /** Tokens that must be redacted from logs and outputs (private key + optional scoped budget key). */
@@ -265,9 +295,15 @@ export class KasGateAgentClient {
   }
 
   /** Fetch wrapper that disables HTTP redirects, rejects 3xx fail-closed, and attaches X-KasGate-Agent-Key on /p/{slug} calls. */
-  private async safeFetch(url: string, init?: RequestInit): Promise<Response> {
+  private async safeFetch(
+    url: string,
+    init?: RequestInit,
+    opts?: { attachAgentBudgetKey?: boolean },
+  ): Promise<Response> {
     let nextInit = init;
-    if (this.#agentBudgetKey !== null) {
+    // The agent budget key is a payment credential: attach it only on the request that is meant to pay,
+    // never on unpaid probes or quotes (the gateway debits the key on the first request that carries it).
+    if (this.#agentBudgetKey !== null && opts?.attachAgentBudgetKey !== false) {
       const parsed = new URL(url);
       if (parsed.origin === new URL(this.gatewayUrl).origin && parsed.pathname.startsWith("/p/")) {
         const headers = new Headers(init?.headers);
@@ -363,10 +399,14 @@ export class KasGateAgentClient {
     const method = validateHttpMethod(params.method);
     const url = buildEndpointUrl(this.gatewayUrl, slug, subpath);
 
-    const response = await this.safeFetch(url, {
-      method,
-      headers: { Accept: "application/json" },
-    });
+    const response = await this.safeFetch(
+      url,
+      {
+        method,
+        headers: { Accept: "application/json" },
+      },
+      { attachAgentBudgetKey: false },
+    );
 
     const usage = this.getDailyUsage();
     const headroom = computeSpendHeadroom(this.policy, usage.usedSompi, usage.txCount);
@@ -517,11 +557,15 @@ export class KasGateAgentClient {
 
     // Serialize cap check -> reserve -> sign/pay -> commit/release across concurrent calls and processes
     return this.ledger.withLock(async () => {
-      const probeResponse = await this.safeFetch(url, {
-        method,
-        headers: requestHeaders,
-        ...(bodyText !== undefined && method !== "GET" ? { body: bodyText } : {}),
-      });
+      const probeResponse = await this.safeFetch(
+        url,
+        {
+          method,
+          headers: requestHeaders,
+          ...(bodyText !== undefined && method !== "GET" ? { body: bodyText } : {}),
+        },
+        { attachAgentBudgetKey: false },
+      );
 
       if (probeResponse.status === 409) {
         const body = await readResponseBody(probeResponse);
@@ -570,6 +614,20 @@ export class KasGateAgentClient {
       this.assertAgentKeyActive();
 
       const challenges = parse402Challenges(probeResponse.headers, probeJson);
+
+      // Agent budget key mode: the key itself pays from the owner's prepaid balance. Enforce per agent caps
+      // and reserve locally BEFORE sending the key, then send exactly one request carrying the key.
+      if (this.#agentBudgetKey !== null) {
+        return await this.payWithAgentBudgetKey({
+          slug,
+          url,
+          method,
+          bodyText,
+          requestHeaders,
+          challenges,
+        });
+      }
+
       const expectedCaip = NETWORK_CONFIG[this.network].caip;
       const usageBefore = this.getDailyUsage();
 
@@ -583,6 +641,7 @@ export class KasGateAgentClient {
         if (!evaluation.allowed) {
           throw new PolicyError(`Payment blocked by wallet policy: ${evaluation.reasons.join("; ")}`);
         }
+        this.assertAgentCapsAllow(amountSompi);
       };
 
       let l1ReservationId: string | null = null;
@@ -603,6 +662,7 @@ export class KasGateAgentClient {
               reference: null,
               agentKeyId: this.agentKey?.agentKeyId ?? null,
               agentLabel: this.agentKey?.label ?? null,
+              state: "reserved",
             });
             l1ReservationId = entry.id;
             return entry.id;
@@ -628,6 +688,7 @@ export class KasGateAgentClient {
           reference: settlement.reference ?? settlement.txid ?? null,
           agentKeyId: this.agentKey?.agentKeyId ?? null,
           agentLabel: this.agentKey?.label ?? null,
+          state: "reserved",
         }).id;
       const reservation = { id: reservationId };
       const l1Broadcast =
@@ -773,11 +834,15 @@ export class KasGateAgentClient {
 
     // Probe inside lock to decide one-step vs two-step fallback without racing
     const probeDecision = await this.ledger.withLock(async () => {
-      const probeResponse = await this.safeFetch(url, {
-        method,
-        headers: requestHeaders,
-        ...(bodyText !== undefined && method !== "GET" ? { body: bodyText } : {}),
-      });
+      const probeResponse = await this.safeFetch(
+        url,
+        {
+          method,
+          headers: requestHeaders,
+          ...(bodyText !== undefined && method !== "GET" ? { body: bodyText } : {}),
+        },
+        { attachAgentBudgetKey: false },
+      );
 
       if (probeResponse.status !== 402) {
         const usage = this.getDailyUsage();
@@ -809,6 +874,21 @@ export class KasGateAgentClient {
 
       this.assertAgentKeyActive();
       const challenges = parse402Challenges(probeResponse.headers, probeJson);
+      if (this.#agentBudgetKey !== null) {
+        // Agent budget key mode pays with the key itself; never fund a vault or sign with the local wallet.
+        const paid = await this.payWithAgentBudgetKey({ slug, url, method, bodyText, requestHeaders, challenges });
+        return {
+          kind: "direct" as const,
+          result: {
+            ...paid,
+            mode: "two-step-fallback" as const,
+            idempotencyKey,
+            depositTxId: null,
+            debitId: null,
+            balanceSompi: null,
+          },
+        };
+      }
       const prepaidOffer = challenges.prepaidOffer ?? null;
       const expectedCaip = NETWORK_CONFIG[this.network].caip;
 
@@ -850,6 +930,7 @@ export class KasGateAgentClient {
         if (!evaluation.allowed) {
           throw new PolicyError(`Payment blocked by wallet policy: ${evaluation.reasons.join("; ")}`);
         }
+        this.assertAgentCapsAllow(amountSompi);
       };
 
       // Pre-quote guardrail check
@@ -916,6 +997,7 @@ export class KasGateAgentClient {
               reference: null,
               agentKeyId: this.agentKey?.agentKeyId ?? null,
               agentLabel: this.agentKey?.label ?? null,
+              state: "reserved",
             });
             l1ReservationId = entry.id;
             return entry.id;
@@ -1421,6 +1503,302 @@ export class KasGateAgentClient {
       revoked = loadRevokedAgentKeyIds(this.agentKey.revocationListPath).has(this.agentKey.agentKeyId);
     }
     return buildAgentKeyPublicSummary(this.agentKey.attestation, { revoked, nowMs });
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // Per agent spend caps (0.1.6)
+  // ---------------------------------------------------------------------------------------------
+
+  /** Identity of the active agent for per agent caps and ledger scoping. Never contains a secret. */
+  private activeAgentIdentity(): {
+    kind: "agent-budget-key" | "agent-sub-key" | "treasury-wallet";
+    id: string;
+    label: string | null;
+    lookupIds: string[];
+  } {
+    if (this.#agentBudgetKey !== null) {
+      const hash = agentBudgetKeyHash(this.#agentBudgetKey);
+      const prefix = agentBudgetKeyPrefix(this.#agentBudgetKey);
+      return { kind: "agent-budget-key", id: hash, label: null, lookupIds: [hash, "sha256:" + hash, prefix] };
+    }
+    if (this.agentKey !== null) {
+      const ids = [this.agentKey.agentKeyId];
+      if (this.agentKey.label) ids.push(this.agentKey.label);
+      return { kind: "agent-sub-key", id: this.agentKey.agentKeyId, label: this.agentKey.label ?? null, lookupIds: ids };
+    }
+    return { kind: "treasury-wallet", id: "treasury", label: null, lookupIds: ["treasury"] };
+  }
+
+  private agentScopeMatcher(): (entry: SpendLedgerEntry) => boolean {
+    const ident = this.activeAgentIdentity();
+    if (ident.kind === "agent-budget-key") {
+      return (entry) => entry.budgetKeyId === ident.id;
+    }
+    if (ident.kind === "agent-sub-key") {
+      return (entry) => entry.agentKeyId === ident.id && !entry.budgetKeyId;
+    }
+    return (entry) => !entry.agentKeyId && !entry.budgetKeyId;
+  }
+
+  private localAgentCaps(): { perCall?: bigint; daily?: bigint; explicit: boolean } {
+    const ident = this.activeAgentIdentity();
+    const entry = lookupAgentCaps(this.#agentCaps, ident.lookupIds);
+    const out: { perCall?: bigint; daily?: bigint; explicit: boolean } = { explicit: entry !== null };
+    if (entry?.maxPerCallSompi !== undefined) out.perCall = entry.maxPerCallSompi;
+    if (entry?.dailyLimitSompi !== undefined) out.daily = entry.dailyLimitSompi;
+    return out;
+  }
+
+  /**
+   * Read server side limits for the active agent budget key.
+   * The gateway exposes GET /api/agent-budgets/keys only to the authenticated merchant, so this lookup
+   * normally fails for an agent. Limits learned from gateway rejections of this key are cached and used instead.
+   */
+  private async lookupServerAgentBudgetLimits(): Promise<ServerAgentBudgetLimits | null> {
+    if (this.#agentBudgetKey === null) return null;
+    const prefix = agentBudgetKeyPrefix(this.#agentBudgetKey);
+    try {
+      const response = await this.safeFetch(this.gatewayUrl.replace(/\/+$/, "") + AGENT_BUDGET_KEYS_PATH, {
+        method: "GET",
+        headers: { Accept: "application/json", [HEADER_AGENT_BUDGET_KEY]: this.#agentBudgetKey },
+      });
+      if (response.ok) {
+        const body = (await response.json()) as unknown;
+        const found = parseServerAgentBudgetList(body, prefix);
+        if (found !== null) {
+          this.#serverLimits = found;
+          return found;
+        }
+      }
+    } catch {
+      // fall through to learned limits
+    }
+    if (this.#serverLimits !== null && this.#serverLimitsDay !== null) {
+      const today = new Date().toISOString().slice(0, 10);
+      if (this.#serverLimitsDay !== today) {
+        return { ...this.#serverLimits, spentTodaySompi: 0n };
+      }
+    }
+    return this.#serverLimits;
+  }
+
+  private async resolveAgentBudget(): Promise<{
+    perCall: { sompi: bigint | null; source: CapSource };
+    daily: { sompi: bigint | null; source: CapSource };
+    server: ServerAgentBudgetLimits | null;
+    localExplicit: boolean;
+  }> {
+    const local = this.localAgentCaps();
+    const server = this.#agentBudgetKey !== null ? await this.lookupServerAgentBudgetLimits() : null;
+    const srvPerCall = server !== null && server.maxPerCallSompi >= 0n ? server.maxPerCallSompi : undefined;
+    const srvDaily = server !== null && server.dailyLimitSompi >= 0n ? server.dailyLimitSompi : undefined;
+    // A per agent entry narrows the wallet policy caps (which already include env caps and attested sub key caps).
+    const localPerCall =
+      local.perCall !== undefined && local.perCall < this.policy.maxPerPaymentSompi
+        ? local.perCall
+        : this.policy.maxPerPaymentSompi;
+    const localDaily =
+      local.daily !== undefined && local.daily < this.policy.dailyCapSompi ? local.daily : this.policy.dailyCapSompi;
+    return {
+      perCall: stricterCap(localPerCall, srvPerCall),
+      daily: stricterCap(localDaily, srvDaily),
+      server,
+      localExplicit: true,
+    };
+  }
+
+  /** Per agent check for signing rails. Only per agent entries add limits beyond the wallet policy. */
+  private assertAgentCapsAllow(amountSompi: bigint): void {
+    const local = this.localAgentCaps();
+    if (!local.explicit) return;
+    const usage = this.ledger.getScopedUsageUtcDay(this.agentScopeMatcher());
+    const used = usage.committedSompi + usage.reservedSompi;
+    if (local.perCall !== undefined && amountSompi > local.perCall) {
+      throw new PolicyError(
+        "agent per call cap exceeded: price " + sompiToKas(amountSompi) + " KAS exceeds the per agent per call cap of " + sompiToKas(local.perCall) + " KAS",
+      );
+    }
+    if (local.daily !== undefined && used + amountSompi > local.daily) {
+      const remaining = local.daily > used ? local.daily - used : 0n;
+      throw new PolicyError(
+        "agent daily cap exceeded: price " + sompiToKas(amountSompi) + " KAS exceeds the remaining per agent UTC daily cap of " + sompiToKas(remaining) + " KAS (used " + sompiToKas(used) + " of " + sompiToKas(local.daily) + " KAS)",
+      );
+    }
+  }
+
+  private async payWithAgentBudgetKey(input: {
+    slug: string;
+    url: string;
+    method: HttpMethod;
+    bodyText: string | undefined;
+    requestHeaders: Record<string, string>;
+    challenges: Parsed402Challenges;
+  }): Promise<PaidCallResult> {
+    const { slug, url } = input;
+    const selected = selectPaymentRail(input.challenges);
+    const priceSompi = selected.amountSompi;
+    const ident = this.activeAgentIdentity();
+
+    const budget = await this.resolveAgentBudget();
+    if (budget.server !== null && budget.server.status !== "active" && budget.server.status !== "unknown") {
+      throw new PolicyError("agent budget key is " + budget.server.status + " on the gateway; refusing to pay");
+    }
+    if (budget.server === null && !budget.localExplicit) {
+      throw new PolicyError(
+        "agent budget key limits could not be read from the gateway and no local caps are configured; refusing to pay (set KASGATE_AGENT_CAPS, KASGATE_MAX_PER_CALL_KAS, or KASGATE_DAILY_LIMIT_KAS)",
+      );
+    }
+    const walletEval = evaluatePolicy({ slug, amountSompi: priceSompi, policy: this.policy, dailyUsedSompi: 0n });
+    if (!walletEval.allowed) {
+      throw new PolicyError("Payment blocked by wallet policy: " + walletEval.reasons.join("; "));
+    }
+    if (budget.perCall.sompi !== null && priceSompi > budget.perCall.sompi) {
+      throw new PolicyError(
+        "agent per call cap exceeded (" + budget.perCall.source + "): price " + sompiToKas(priceSompi) + " KAS exceeds the per call cap of " + sompiToKas(budget.perCall.sompi) + " KAS",
+      );
+    }
+    const usage = this.ledger.getScopedUsageUtcDay(this.agentScopeMatcher());
+    let used = usage.committedSompi + usage.reservedSompi;
+    if (budget.server !== null && budget.server.spentTodaySompi > used) used = budget.server.spentTodaySompi;
+    if (budget.daily.sompi !== null && used + priceSompi > budget.daily.sompi) {
+      const remaining = budget.daily.sompi > used ? budget.daily.sompi - used : 0n;
+      throw new PolicyError(
+        "agent daily cap exceeded (" + budget.daily.source + "): price " + sompiToKas(priceSompi) + " KAS exceeds the remaining UTC daily cap of " + sompiToKas(remaining) + " KAS (used " + sompiToKas(used) + " of " + sompiToKas(budget.daily.sompi) + " KAS)",
+      );
+    }
+    if (
+      budget.server !== null &&
+      budget.server.totalLimitSompi !== null &&
+      budget.server.spentTotalSompi !== null &&
+      budget.server.spentTotalSompi + priceSompi > budget.server.totalLimitSompi
+    ) {
+      throw new PolicyError("agent total limit exceeded (server): price " + sompiToKas(priceSompi) + " KAS would exceed the server total limit");
+    }
+
+    // Reserve inside the ledger lock (held by the caller) before the key is sent.
+    const reservation = this.ledger.recordSpend({
+      slug,
+      amountSompi: priceSompi,
+      rail: selected.rail,
+      reference: null,
+      agentKeyId: this.agentKey?.agentKeyId ?? null,
+      agentLabel: this.agentKey?.label ?? null,
+      budgetKeyId: ident.id,
+      state: "reserved",
+    });
+
+    let response: Response;
+    try {
+      response = await this.safeFetch(
+        url,
+        {
+          method: input.method,
+          headers: input.requestHeaders,
+          ...(input.bodyText !== undefined && input.method !== "GET" ? { body: input.bodyText } : {}),
+        },
+        { attachAgentBudgetKey: true },
+      );
+    } catch (err) {
+      // The request may have reached the gateway and been debited: keep the reservation.
+      throw err;
+    }
+    const headers = collectResponseHeaders(response.headers);
+    const body = await readResponseBody(response);
+    if (response.status >= 400 && response.status < 500) {
+      // Gateway refused without a debit: release the reservation.
+      this.ledger.releaseSpend(reservation.id);
+      const learned = learnServerLimitsFromRejection(body, agentBudgetKeyPrefix(this.#agentBudgetKey ?? ""), this.#serverLimits);
+      if (learned !== null) {
+        this.#serverLimits = learned;
+        this.#serverLimitsDay = new Date().toISOString().slice(0, 10);
+      }
+      throw new PolicyError(
+        "Gateway refused the agent budget key call with HTTP " + response.status + " (reservation released): " + JSON.stringify(body).slice(0, 300),
+      );
+    }
+    if (response.status >= 200 && response.status < 300) {
+      this.ledger.commitSpend(reservation.id, { amountSompi: priceSompi });
+    }
+    // 5xx: the debit may stand or be refunded later; keep it recorded (conservative).
+    const after = this.getDailyUsage();
+    const ok = response.status >= 200 && response.status < 300;
+    return {
+      slug,
+      url,
+      status: response.status,
+      headers,
+      body,
+      payment: ok
+        ? {
+            rail: selected.rail,
+            txid: null,
+            reference: null,
+            amountSompi: priceSompi.toString(),
+            amountKas: sompiToKas(priceSompi),
+            receipt: null,
+            receiptPresent: false,
+          }
+        : null,
+      spendHeadroom: computeSpendHeadroom(this.policy, after.usedSompi, after.txCount),
+    };
+  }
+
+  /** Read only budget status for the active agent key. Never returns secrets. */
+  async getBudgetStatus(): Promise<Record<string, unknown>> {
+    const ident = this.activeAgentIdentity();
+    return this.ledger.withLock(async () => {
+      const budget = await this.resolveAgentBudget();
+      const usage = this.ledger.getScopedUsageUtcDay(this.agentScopeMatcher());
+      const localUsed = usage.committedSompi + usage.reservedSompi;
+      let used = localUsed;
+      if (budget.server !== null && budget.server.spentTodaySompi > used) used = budget.server.spentTodaySompi;
+      const daily = budget.daily.sompi;
+      const remaining = daily === null ? null : daily > used ? daily - used : 0n;
+      const local = this.localAgentCaps();
+      let paymentBlockedReason: string | null = null;
+      if (this.#agentBudgetKey !== null && budget.server === null && !budget.localExplicit) {
+        paymentBlockedReason = "agent budget key limits could not be read from the gateway and no local caps are configured";
+      }
+      return {
+        agent: { kind: ident.kind, id: ident.id, label: ident.label },
+        dateUtc: usage.dateUtc,
+        perCallCap: {
+          sompi: budget.perCall.sompi !== null ? budget.perCall.sompi.toString() : null,
+          kas: budget.perCall.sompi !== null ? sompiToKas(budget.perCall.sompi) : null,
+          source: budget.perCall.source,
+        },
+        dailyCap: {
+          sompi: daily !== null ? daily.toString() : null,
+          kas: daily !== null ? sompiToKas(daily) : null,
+          source: budget.daily.source,
+          window: "utc_day",
+        },
+        localCaps: {
+          perAgentPerCallKas: local.perCall !== undefined ? sompiToKas(local.perCall) : null,
+          perAgentDailyLimitKas: local.daily !== undefined ? sompiToKas(local.daily) : null,
+          perAgentEntry: local.explicit,
+          walletPolicyMaxPerPaymentKas: this.policy.raw.maxPerPaymentKas,
+          walletPolicyDailyCapKas: this.policy.raw.dailyCapKas,
+        },
+        serverLimits:
+          budget.server === null
+            ? null
+            : {
+                status: budget.server.status,
+                maxPerCallSompi: budget.server.maxPerCallSompi >= 0n ? budget.server.maxPerCallSompi.toString() : null,
+                dailyLimitSompi: budget.server.dailyLimitSompi >= 0n ? budget.server.dailyLimitSompi.toString() : null,
+                spentTodaySompi: budget.server.spentTodaySompi.toString(),
+              },
+        serverLookup: this.#agentBudgetKey === null ? "not_applicable" : budget.server === null ? "unavailable" : "available",
+        spentTodaySompi: usage.committedSompi.toString(),
+        spentTodayKas: sompiToKas(usage.committedSompi),
+        reservedSompi: usage.reservedSompi.toString(),
+        reservedKas: sompiToKas(usage.reservedSompi),
+        remainingSompi: remaining !== null ? remaining.toString() : null,
+        remainingKas: remaining !== null ? sompiToKas(remaining) : null,
+        paymentBlockedReason,
+      };
+    });
   }
 
   async getWalletStatus(): Promise<WalletStatusResult> {

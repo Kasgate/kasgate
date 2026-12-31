@@ -97,9 +97,48 @@ To run an MCP client with an isolated scoped agent sub key:
 }
 ```
 
+## Per Agent Spend Caps
+
+Operators can set a daily and a per call cap for each agent key. The caps are enforced locally before the server signs a payment or sends an agent budget key.
+
+Configure caps with `KASGATE_AGENT_CAPS` (inline JSON) or with a JSON file at `KASGATE_AGENT_CAPS_FILE`. When `KASGATE_AGENT_CAPS_FILE` is not set, `agent-caps.json` next to the spend ledger is used if it exists.
+
+```json
+{
+  "agents": {
+    "research-agent": { "maxPerCallKas": "0.5", "dailyLimitKas": "3" },
+    "kgb_AbCdEfGh": { "maxPerCallKas": "0.2", "dailyLimitKas": "1" },
+    "treasury": { "dailyLimitKas": "10" }
+  },
+  "default": { "maxPerCallKas": "1", "dailyLimitKas": "5" }
+}
+```
+
+Each entry is keyed by one of these identifiers:
+
+* A local agent sub key id, or its label.
+* The 12 character public prefix of an agent budget key (`kgb_` plus 8 characters), or its sha256 hex id. Never put a full agent budget key in this file.
+* `treasury` for the local treasury wallet.
+
+`default` applies to any agent without its own entry. Each entry may set `maxPerCallKas`, `dailyLimitKas`, or both. Invalid JSON, unknown fields, and zero, negative, or non finite amounts fail closed and stop the server from starting.
+
+How the effective cap is chosen:
+
+* A per agent entry can only narrow the wallet policy caps (`KASGATE_MAX_PER_CALL_KAS`, `KASGATE_DAILY_LIMIT_KAS`, and the wallet policy). It never widens them.
+* When the server runs with `KASGATE_AGENT_BUDGET_KEY`, it asks the gateway for that key's server side limits and uses the stricter of the local and server values for both the per call and the daily cap. The gateway currently lists agent budget keys only for the signed in account owner, so this lookup is normally unavailable to an agent. In that case the server uses limits learned from a gateway refusal of the same key when one is available. Otherwise it falls back to the local caps, which always include the wallet policy caps.
+* In agent budget key mode the unpaid probe is sent without the key, so the price is known before anything is charged. The caps are checked and the amount is reserved in the local spend ledger before the key is sent.
+
+Reservations and tracking:
+
+* The amount is reserved inside the cross process ledger lock before signing or sending the key. A call refused by the gateway with a 4xx response releases its reservation. A reservation is kept once the paying request has been sent and the outcome is unknown.
+* Daily usage is tracked per agent for the current UTC calendar day and resets at UTC midnight. Agent budget key usage is stored under the sha256 id of the key, never the key itself.
+* Two calls running at the same time, in one process or in several, cannot together exceed the daily cap.
+
+Use the `budget_status` tool to see the active agent, the effective per call and daily caps and their source (`local` or `server`), spend committed today, spend reserved in flight, and the remaining daily budget.
+
 ## Exposed MCP Tools
 
-The server exposes eight tools over stdio JSON RPC 2.0. The three vault tools are available on Testnet 10 only:
+The server exposes nine tools over stdio JSON RPC 2.0. The three vault tools are available on Testnet 10 only:
 
 | Tool | Description |
 | --- | --- |
@@ -107,6 +146,7 @@ The server exposes eight tools over stdio JSON RPC 2.0. The three vault tools ar
 | `quote_endpoint` | Probe `/p/<slug>` to inspect quoted KAS and sompi price, supported rails (MPP and x402), and policy status without paying. |
 | `call_paid_endpoint` | Execute a paid call through the Agent Wallet guardrail layer, returning status, body, receipt metadata, and remaining daily spend headroom. |
 | `wallet_status` | Return the public Kaspa address, network, balance, active spend caps, 24h spend usage, seller allowlist, and active agent sub key scope. Never returns private keys. |
+| `budget_status` | Return the active agent budget: effective per call and UTC daily caps with the source of each cap (local or server), spend committed today, spend reserved in flight, remaining daily budget, and server lookup status. Never returns private keys or agent budget keys. |
 | `agent_ledger_summary` | Return a read only summary of verified earned receipts, spend totals, net KAS balance, and per agent key totals. Never mutates policy or exposes private keys. |
 | `vault_open` | Testnet 10 only. Register a user funded non custodial Streaming Micro Call Vault UTXO under the Agent Wallet guardrails. Required: `vaultId`, `covenantId`, `utxoTxid`, `utxoVout`, `sellerPubkey`, `capacitySompi`, `expiryDaa`. Optional: `closeBufferDaa` (default 36000), `sessionCapSompi`. Capacity must be at least 0.41 KAS (41000000 sompi) and fit the active daily cap. Returns the public vault status. |
 | `vault_check` | Testnet 10 only. Required: `vaultId`. Return the public status of a registered vault owned by the active key: status, sequence, cumulative settled sompi, remaining allowance, capacity, expiry DAA, and close cut off DAA. |

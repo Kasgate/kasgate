@@ -11,7 +11,7 @@ export const DEFAULT_MAX_PER_PAYMENT_KAS = "5";
 export const DEFAULT_DAILY_CAP_KAS = "25";
 export const ROLLING_WINDOW_MS = 24 * 60 * 60 * 1000;
 export const SERVER_NAME = "@kasgate/mcp-server";
-export const SERVER_VERSION = "0.1.5";
+export const SERVER_VERSION = "0.1.6";
 
 export const NETWORK_CONFIG: Record<
   NetworkName,
@@ -75,6 +75,10 @@ export interface SpendLedgerEntry {
   amountUnits?: string;
   agentKeyId?: string | null;
   agentLabel?: string | null;
+  /** sha256 hex id of the agent budget key that paid (never the raw key). */
+  budgetKeyId?: string | null;
+  /** Present and "reserved" while a payment is in flight; removed on commit. */
+  state?: "reserved";
 }
 
 export interface SpendLedgerFile {

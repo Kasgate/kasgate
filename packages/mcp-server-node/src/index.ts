@@ -12,5 +12,6 @@ export * from "./agent-keys.js";
 export * from "./earn-ledger.js";
 export * from "./covenant-vault.js";
 export * from "./gateway.js";
+export * from "./agent-caps.js";
 export * from "./mcp.js";
 export { buildClientConfigSnippets, initializeServeClient, runCli } from "./cli.js";

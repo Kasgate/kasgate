@@ -70,7 +70,7 @@ function makeClient(opts?: { agentBudgetKey?: string }) {
   const seen: Array<{ url: string; paid: boolean; agentKey: string | null }> = [];
   const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
     const headers = new Headers(init?.headers);
-    const paid = headers.has("PAYMENT-SIGNATURE");
+    const paid = headers.has("PAYMENT-SIGNATURE") || headers.has(HEADER_AGENT_BUDGET_KEY);
     seen.push({ url: String(url), paid, agentKey: headers.get(HEADER_AGENT_BUDGET_KEY) });
     if (String(url).includes("/v1/directory")) {
       return new Response(JSON.stringify({ endpoints: [] }), {
@@ -118,7 +118,8 @@ describe("call_paid_endpoint query parameters", () => {
     };
     const result = await client.callPaidEndpoint({ slug: "kaspa-tx-decode", query });
     expect(result.status).toBe(200);
-    expect(signerSpy).toHaveBeenCalledTimes(1);
+    // Agent budget key mode pays with the key on the second request and never signs with the local wallet.
+    expect(signerSpy).toHaveBeenCalledTimes(0);
 
     const expected = new URL("https://gw-testnet.kasgate.app/p/kaspa-tx-decode");
     const params = new URLSearchParams();
@@ -137,7 +138,9 @@ describe("call_paid_endpoint query parameters", () => {
     expect(paidCalls[1]?.paid).toBe(true);
     expect(paidCalls[0]?.url).toBe(expectedUrl);
     expect(paidCalls[1]?.url).toBe(expectedUrl);
-    expect(paidCalls[0]?.agentKey).toBe(budgetKey);
+    // The unpaid probe must not carry the agent budget key (the gateway debits it on arrival).
+    expect(paidCalls[0]?.agentKey).toBeNull();
+    expect(paidCalls[1]?.agentKey).toBe(budgetKey);
     expect(paidCalls[1]?.agentKey).toBe(budgetKey);
     expect(new URL(expectedUrl).pathname.startsWith("/p/")).toBe(true);
     expect(result.url).toBe(expectedUrl);
@@ -295,9 +298,9 @@ describe("list_directory input_schema, example_url, and pay_to_mode", () => {
 });
 
 describe("package version", () => {
-  it("reports 0.1.5", () => {
-    expect(SERVER_VERSION).toBe("0.1.5");
+  it("reports 0.1.6", () => {
+    expect(SERVER_VERSION).toBe("0.1.6");
     const pkg = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string };
-    expect(pkg.version).toBe("0.1.5");
+    expect(pkg.version).toBe("0.1.6");
   });
 });
