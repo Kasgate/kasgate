@@ -123,11 +123,15 @@ async def test_hole_reposting_an_abandoned_tx_id_restarts_the_freeze(
     refund = await open_refund(client)
     stub_engine.payout_error = PaymentVerificationError("payment_not_found", "not visible")
     assert (await payout(client, shop, refund.id, tx_id=PAYOUT_TX)).status_code == 202
+    # Advance the simulated age of both the attempt and its scheduled re-check.
+    # The initial post schedules a retry slightly in the future using the Python clock,
+    # while the worker decides whether it is due using the PostgreSQL transaction time.
+    past = datetime.now(UTC) - timedelta(days=30)
     async with sessionmaker() as session:
         await session.execute(
             update(PrepaidRefundPayout)
             .where(PrepaidRefundPayout.refund_id == refund.id)
-            .values(created_at=datetime.now(UTC) - timedelta(days=30))
+            .values(created_at=past, next_check_at=past)
         )
         await session.commit()
     await run_ledger_pass(sessionmaker, stub_engine)

@@ -44,14 +44,33 @@ async def _held_credit_plans(
 ) -> tuple[str, str]:
     """EXPLAIN the status count and keyset page queries in the current transaction.
 
-    Sequential scans are disabled, and the competing ``balance_id``-only index is
-    dropped for this transaction (rolled back by the caller). On a tiny table the
-    planner may otherwise pick that index; with it gone, ``INDEX`` is the only
-    usable index for these predicates. A regression that drops ``INDEX`` or
-    changes the query so the partial index cannot serve it still fails.
+    Sequential scans are disabled. Every other non-constraint index on the
+    table is removed for this transaction (restored when the caller rolls
+    back), including the partial credit_tx_id index, which the planner can
+    otherwise choose on a tiny table depending on autovacuum statistics.
+    The target index remains. A regression that drops INDEX or changes the
+    query so the partial index cannot serve it still fails.
     """
     await session.execute(text("SET LOCAL enable_seqscan = off"))
-    await session.execute(text("DROP INDEX ix_prepaid_ledger_entries_balance_id"))
+    others = (
+        (
+            await session.execute(
+                text(
+                    "SELECT idx.indexrelid::regclass::text "
+                    "FROM pg_index idx "
+                    "WHERE idx.indrelid = 'prepaid_ledger_entries'::regclass "
+                    "AND idx.indexrelid IS DISTINCT FROM to_regclass(:target) "
+                    "AND NOT EXISTS (SELECT 1 FROM pg_constraint con WHERE con.conindid = idx.indexrelid)"
+                ),
+                {"target": INDEX},
+            )
+        )
+        .scalars()
+        .all()
+    )
+    for index_name in others:
+        await session.execute(text("DROP INDEX " + index_name))
+    await session.execute(text("ANALYZE prepaid_ledger_entries"))
     count_plan = "\n".join(
         (
             await session.execute(
