@@ -118,7 +118,7 @@ for (const [label, isTestnet, env, other] of [
     assert.equal(card.packages[0].transport.type, "stdio");
     assert.deepEqual(
       card.tools.map((t) => t.name),
-      ["list_directory", "quote_endpoint", "call_paid_endpoint", "wallet_status"],
+      ["list_directory", "quote_endpoint", "call_paid_endpoint", "wallet_status", "budget_status"],
     );
     assert.equal(card.authentication.required, false);
     assert.match(card.authentication.description, /Non custodial/);
@@ -213,7 +213,7 @@ test("tools listed on the server card are real MCP server tools", () => {
 
 test("MCP server version matches the published @kasgate/mcp-server package", () => {
   const pkg = JSON.parse(readFileSync(join(root, "..", "..", "packages", "mcp-server-node", "package.json"), "utf8"));
-  assert.equal(MCP_SERVER_VERSION, "0.1.5");
+  assert.equal(MCP_SERVER_VERSION, "0.1.6");
   assert.equal(MCP_SERVER_VERSION, pkg.version);
   for (const isTestnet of [false, true]) {
     const ext = aiCatalog(isTestnet).extensions["app.kasgate/discovery"];
