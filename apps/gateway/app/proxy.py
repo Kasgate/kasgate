@@ -1429,6 +1429,10 @@ class StoredChallenge:
     private_hd: DerivedAddress | None  # kasgate-private-402-v1: the derived address this nonce is bound to
 
 
+class FeeRateMismatchError(Exception):
+    """A stored payment quote advertises a fee rate that its endpoint does not accept."""
+
+
 async def _load_challenge(redis: Redis, nonce: str, *, expected_fee_bps: int = 100) -> StoredChallenge | None:
     """The challenge stored for `nonce`, or None when it is missing, expired or unreadable."""
     raw = await redis.get(nonce_key(nonce))
@@ -1444,11 +1448,11 @@ async def _load_challenge(redis: Redis, nonce: str, *, expected_fee_bps: int = 1
         return None
     if required.fee_version != 2:
         return None
-    # Standard endpoints use 100 bps; only the KasRelay endpoint caller expects a different rate.
-    if required.extra is None or required.extra.feeBps != expected_fee_bps:
-        return None
     if not isinstance(slug, str) or required.nonce != nonce or required.expiresAt <= datetime.now(UTC):
         return None
+    # Standard endpoints use 100 bps; only the KasRelay endpoint caller expects a different rate.
+    if required.extra is None or required.extra.feeBps != expected_fee_bps:
+        raise FeeRateMismatchError
     return StoredChallenge(slug=slug, required=required, private_hd=private_hd)
 
 
@@ -2879,8 +2883,12 @@ async def _pay_with_v1_signature(
 
     tx_id = signature.txId
     nonce = signature.nonce
+    fee_mismatch = False
     try:
         challenge = await _load_challenge(redis, nonce, expected_fee_bps=endpoint_x402_fee_bps(endpoint.agent_roles))
+    except FeeRateMismatchError:
+        challenge = None
+        fee_mismatch = True
     except RedisError:
         logger.exception("payment challenge store unavailable")
         return _error(503, "service_unavailable", "payment replay protection is temporarily unavailable")
@@ -2894,6 +2902,16 @@ async def _pay_with_v1_signature(
             return await _redeliver(session, redis, client, existing, method, prepared)
         return _error(409, "payment_replayed", "this transaction or payment nonce was already used")
 
+    if fee_mismatch:
+        return await _challenge_error(
+            request,
+            redis,
+            endpoint,
+            merchant_address,
+            oracle,
+            "fee_rate_mismatch",
+            "the payment challenge uses a different fee rate; pay the fresh challenge",
+        )
     if challenge is None:
         return await _challenge_error(
             request,
@@ -3255,18 +3273,18 @@ async def _pay_with_k402(
             "invalid_payment_header",
             "the payment_id was issued for a different endpoint",
         )
-    if settings.kaspa_network != "kaspa:mainnet":
-        expected_fee = compute_fee_split(offer.total_sompi, fee_bps=endpoint_x402_fee_bps(endpoint.agent_roles))
-        if offer.fee_sompi != expected_fee.fee_sompi:
-            return await _challenge_error(
-                request,
-                redis,
-                endpoint,
-                merchant_address,
-                oracle,
-                "payment_expired",
-                "the k402 offer uses a retired fee rate; pay the fresh offer",
-            )
+    # KasRelay endpoints expect 150 bps; standard endpoints expect 100 bps on every network.
+    expected_fee = compute_fee_split(offer.total_sompi, fee_bps=endpoint_x402_fee_bps(endpoint.agent_roles))
+    if offer.fee_sompi != expected_fee.fee_sompi:
+        return await _challenge_error(
+            request,
+            redis,
+            endpoint,
+            merchant_address,
+            oracle,
+            "fee_rate_mismatch",
+            "the k402 offer uses a different fee rate; pay the fresh offer",
+        )
     # An unbound k402 offer is honoured only when it pays the seller's static address (minted before enabling).
     binding_error = _private_binding_error(
         endpoint,

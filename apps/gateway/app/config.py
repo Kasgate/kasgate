@@ -19,7 +19,10 @@ KaspaNetwork = Literal["kaspa:testnet-10", "kaspa:mainnet"]
 
 SOMPI_PER_KAS: int = 100_000_000
 PLATFORM_FEE_BPS: int = 150
-"""Legacy 402 v1 rate (fee version 1, testnet-10 only; see app.fees). KasGate Pay uses PAY_FEE_BPS_DEFAULT."""
+"""Compatibility default (1.5%) for the generic fee helper. HTTP 402 charges 1% with a 0.2 KAS minimum (app.fees).
+
+KasGate Pay uses PAY_FEE_BPS_DEFAULT.
+"""
 BPS_DENOMINATOR: int = 10_000
 X402_VERSION: int = 2
 X402_SCHEME: str = "kaspa-exact-v1"
@@ -27,7 +30,8 @@ X402_ASSET: str = "KAS"
 DEFAULT_MIN_OUTPUT_SOMPI: int = 20_000_000
 # KasGate Pay platform-fee defaults (PLATFORM_FEE_BPS / PLATFORM_FEE_MIN_SOMPI env): 75 bps (0.75 %) and 0.2 KAS.
 # PLATFORM_FEE_BPS=0 is the testnet-10 launch tier (zero fee, no fee output). They configure KasGate Pay ONLY: the 402
-# proxy rate is the fee version negotiated per request (app.fees: v2 100 bps, legacy v1 150 bps on testnet-10 only).
+# proxy rate on every network is 100 bps (1%, rounded up to a whole sompi), with a 0.2 KAS minimum (app.fees).
+# KasRelay endpoints keep 150 bps (1.5%), with the same minimum.
 PAY_FEE_BPS_DEFAULT: int = 75
 PLATFORM_FEE_MIN_SOMPI: int = 20_000_000
 PLATFORM_FEE_BPS_MAX: int = 1_000
