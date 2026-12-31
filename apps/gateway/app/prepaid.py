@@ -4,7 +4,7 @@ Routes (all under /v1/prepaid):
 
 * ``POST /deposits/quote`` (public, unpaid rate limit) -> 201 PrepaidDepositQuote: a nonce-bound kaspa-exact-v1
   challenge for a deposit TOTAL of at least 0.6 KAS, split by ``compute_fee_split`` exactly like a v1 payment
-  (output 0 merchant, output 1 treasury, fee max(ceil(1.5 %), 0.2 KAS)). Stored as ``kasgate:prepaid:deposit:{nonce}``
+  (output 0 merchant, output 1 treasury, fee max(ceil(1.0 %), 0.2 KAS)). Stored as ``kasgate:prepaid:deposit:{nonce}``
   (its own namespace: a deposit challenge can never pay a /p call and a /p challenge can never fund a deposit).
 * ``POST /deposits`` with ``PAYMENT-SIGNATURE`` -> 201 PrepaidDepositReceipt + ``PAYMENT-RESPONSE``. Same order as
   the v1 proxy: parse, load the stored deposit challenge, existing settlement (idempotent receipt or 409), pure
@@ -437,6 +437,7 @@ async def _load_deposit_challenge(redis: Redis, nonce: str) -> tuple[str, str, P
     if (
         not isinstance(slug, str)
         or not isinstance(payer, str)
+        or required.fee_version != 2
         or required.nonce != nonce
         or required.expiresAt <= datetime.now(UTC)
     ):

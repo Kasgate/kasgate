@@ -341,11 +341,11 @@ async def test_kasrelay_prepaid_deposit_quote_charges_150_bps(
         stored = json.loads(await redis.get(prepaid_deposit_key(required.nonce)))
         assert stored["required"]["platformFee"]["feeAmount"] == "150000000"
 
-    # Non-KasRelay endpoints keep the fee-version rate: 100 bps under v2, legacy 150 bps otherwise.
+    # Non-KasRelay endpoints are charged 100 bps regardless of the fee-version header.
     std_v2 = await _quote(client, seeded.slug, v2=True)
     assert std_v2["fee_sompi"] == str(compute_fee_split(BIG_DEPOSIT, fee_bps=100).fee_sompi) == "100000000"
     std_v1 = await _quote(client, seeded.slug, v2=False)
-    assert std_v1["fee_sompi"] == "150000000"
+    assert std_v1["fee_sompi"] == "100000000"
 
 
 async def test_kasrelay_prepaid_deposit_credits_the_150_bps_split(client: httpx.AsyncClient, seeded: Seed) -> None:

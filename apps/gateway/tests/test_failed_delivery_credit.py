@@ -59,7 +59,7 @@ from tests.test_prepaid_balance_privacy import signed_headers
 
 TX = "cd" * 32
 TX2 = "ce" * 32
-SPLIT = compute_fee_split(PRICE_SOMPI)
+SPLIT = compute_fee_split(PRICE_SOMPI, fee_bps=100)
 HOOK_URL = "https://hooks.example.com/kasgate"
 WINDOW_PAST = 600 + 60 + 5  # redelivery window + default grace + margin
 

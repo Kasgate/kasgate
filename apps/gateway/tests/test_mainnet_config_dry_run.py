@@ -199,11 +199,11 @@ async def test_mainnet_directory_reports_100_bps(
     assert body["platform_fee_bps"] == 100
 
 
-async def test_testnet_directory_keeps_150_bps(client: httpx.AsyncClient, redis: Any) -> None:
+async def test_testnet_directory_serves_100_bps(client: httpx.AsyncClient, redis: Any) -> None:
     await redis.flushall()
     body = (await client.get("/v1/directory")).json()
     assert body["network"] == "kaspa:testnet-10"
-    assert body["platform_fee_bps"] == 150
+    assert body["platform_fee_bps"] == 100
 
 
 async def test_channel_capacity_cap_rejects_above_5000_kas(
