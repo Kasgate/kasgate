@@ -128,12 +128,23 @@ test("session dependent pages and client navigation are private for those reques
   }
 });
 
-test("dashboard endpoints describe L1 settlement and optional prepaid vaults", () => {
-  const panel = src("components/endpoints-panel.tsx");
-  const wording = "Settles on Kaspa L1 at any price. Below 20 KAS, buyers may pay from a prepaid vault.";
-  assert.equal(panel.split(wording).length - 1, 3);
-  const perQuote = panel.split(/\r?\n/).find((line) => line.includes('data-settlement-route="per-quote"'));
-  assert.ok(perQuote?.includes('title="' + wording + '"'));
-  assert.ok(panel.includes('href="/legal/fees#gatekeeper"'));
-  assert.doesNotMatch(panel, /Under 20 KAS|20 KAS or more|Vault-batched|settled in batches/);
-});
+for (const [network, isTestnet, wording] of [
+  ["Testnet 10", true, "Settles on Kaspa L1 at any price. Below 20 KAS, buyers may pay from a prepaid vault."],
+  ["Mainnet", false, "Settles on Kaspa L1 at any price."],
+]) {
+  test(network + ": dashboard endpoints describe the available settlement options", () => {
+    const panel = src("components/endpoints-panel.tsx");
+    const start = panel.indexOf("const SETTLEMENT_DESCRIPTION = ");
+    const end = panel.indexOf(";", start);
+    assert.ok(start >= 0 && end > start);
+    const expression = panel.slice(start + "const SETTLEMENT_DESCRIPTION = ".length, end);
+    assert.equal(new Function("IS_TESTNET", "return (" + expression + ");")(isTestnet), wording);
+    assert.ok(panel.includes('import { IS_TESTNET } from "@/lib/config";'));
+    const perQuote = panel.split(/\n/).find((line) => line.includes('data-settlement-route="per-quote"'));
+    assert.ok(perQuote?.includes("title={SETTLEMENT_DESCRIPTION}"));
+    assert.equal(panel.split("title={SETTLEMENT_DESCRIPTION}").length - 1, 2);
+    assert.ok(panel.includes('{SETTLEMENT_DESCRIPTION}{" "}'));
+    assert.ok(panel.includes('href="/legal/fees#gatekeeper"'));
+    assert.doesNotMatch(panel, /Under 20 KAS|20 KAS or more|Vault-batched|settled in batches/);
+  });
+}

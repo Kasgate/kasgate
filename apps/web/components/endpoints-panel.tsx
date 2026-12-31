@@ -20,6 +20,11 @@ import { ReputationChip } from "./reputation-chip";
 import { NodeHealthBadge } from "./node-health-badge";
 import { ROLE_LABELS } from "@/lib/node-health";
 
+// The vault first router is available on Testnet 10 only.
+const SETTLEMENT_DESCRIPTION = IS_TESTNET
+  ? "Settles on Kaspa L1 at any price. Below 20 KAS, buyers may pay from a prepaid vault."
+  : "Settles on Kaspa L1 at any price.";
+
 interface Props {
   endpoints: EndpointRead[];
   onChanged: () => void;
@@ -135,12 +140,12 @@ export function EndpointsPanel({ endpoints, onChanged, onUnauthorized, onJumpToP
                             : "border-sky-800 bg-sky-500/10 text-sky-300")
                         }
                         data-settlement-route={settlementRouteLabel(endpoint)}
-                        title="Settles on Kaspa L1 at any price. Below 20 KAS, buyers may pay from a prepaid vault."
+                        title={SETTLEMENT_DESCRIPTION}
                       >
                         {settlementRouteLabel(endpoint)}
                       </span>
                     ) : endpoint.pricing_mode === "metered" || endpoint.price_currency === "USD" ? (
-                      <span className="badge border-zinc-700 bg-zinc-900 text-zinc-400" data-settlement-route="per-quote" title="Settles on Kaspa L1 at any price. Below 20 KAS, buyers may pay from a prepaid vault.">
+                      <span className="badge border-zinc-700 bg-zinc-900 text-zinc-400" data-settlement-route="per-quote" title={SETTLEMENT_DESCRIPTION}>
                         Direct L1
                       </span>
                     ) : null}
@@ -165,7 +170,7 @@ export function EndpointsPanel({ endpoints, onChanged, onUnauthorized, onJumpToP
                     <CopyButton value={endpoint.proxy_url} label="Copy" />
                   </div>
                   <p className="mt-2 text-xs text-zinc-400" data-endpoint-platform-fee="">
-                    Settles on Kaspa L1 at any price. Below 20 KAS, buyers may pay from a prepaid vault.{" "}
+                    {SETTLEMENT_DESCRIPTION}{" "}
                     <Link href="/legal/fees#gatekeeper" className="text-kas-300 underline underline-offset-2">
                       Fee details
                     </Link>
