@@ -1,7 +1,7 @@
 """Add agent listings alongside existing API listings.
 
-Revision ID: 0040_agent_listing_type
-Revises: 0039_gatekeeper_onboarding
+Revision ID: 0041_agent_listing_type
+Revises: 0040_merchant_refund_basis
 Create Date: 2026-12-31
 """
 
@@ -11,8 +11,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = "0040_agent_listing_type"
-down_revision: str | None = "0039_gatekeeper_onboarding"
+revision: str = "0041_agent_listing_type"
+down_revision: str | None = "0040_merchant_refund_basis"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
