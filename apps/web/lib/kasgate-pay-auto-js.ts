@@ -2066,6 +2066,19 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10", opt
       var whole = Math.floor(cents / 100), frac = String(cents % 100);
       return "$" + String(whole).replace(/\B(?=(\d{3})+(?!\d))/g, ",") + "." + (frac.length < 2 ? "0" + frac : frac);
     }
+    function receiptKas(v, sompi) {
+      var n = null;
+      if (typeof sompi === "string" && /^[0-9]+$/.test(sompi)) n = BigInt(sompi);
+      else if (typeof sompi === "number" && Number.isSafeInteger(sompi) && sompi >= 0) n = BigInt(sompi);
+      else if (typeof v === "string" && /^[0-9]+(?:\.[0-9]{1,8})?$/.test(v)) {
+        var parts = v.split(".");
+        n = BigInt(parts[0]) * BigInt(100000000) + BigInt(((parts[1] || "") + "00000000").slice(0, 8));
+      }
+      if (n === null) return String(v) + " KAS";
+      var digits = n.toString();
+      while (digits.length < 9) digits = "0" + digits;
+      return digits.slice(0, digits.length - 8).replace(/\B(?=(\d{3})+(?!\d))/g, ",") + "." + digits.slice(digits.length - 8) + " KAS";
+    }
     function showItemized(s, signed) {
       var r = buildItemized(s);
       if (!r) return;
@@ -2082,10 +2095,11 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10", opt
         rows.push(kvRow(li.quantity + " \u00d7 " + clip(li.name, 80) + (li.sku ? " \u00b7 " + li.sku : ""), /^(0|[1-9][0-9]*)\.[0-9]{2}$/.test(li.unit_usd) ? centsText((Number(li.unit_usd.split(".")[0]) * 100 + Number(li.unit_usd.split(".")[1])) * li.quantity) : "\u2014"));
       }
       rows.push(kvRow("Gross", "$" + r.gross_usd + " USD"));
-      rows.push(kvRow("Paid in KAS", r.kas_amount + " KAS"));
+      var rawAmounts = st.itemizedRaw || {};
+      rows.push(kvRow("Paid in KAS", receiptKas(r.kas_amount, rawAmounts.gross_sompi)));
       rows.push(kvRow("Spot rate", "1 KAS = $" + r.kas_usd_rate.replace(/(\.\d*?[1-9])0+$|\.0+$/, "$1")));
-      rows.push(kvRow("Platform fee", r.platform_fee_kas + " KAS"));
-      rows.push(kvRow("Net settlement", r.net_settlement_kas + " KAS"));
+      rows.push(kvRow("Platform fee", receiptKas(r.platform_fee_kas, rawAmounts.platform_fee_sompi)));
+      rows.push(kvRow("Net settlement", receiptKas(r.net_settlement_kas, rawAmounts.net_settlement_sompi)));
       rows.push(kvBlock("L1 kas_tx_id", r.kas_tx_id || "\u2014"));
       rows.push(kvBlock("Settlement hash" + (r.settlement_asset ? " (" + r.settlement_asset + " " + r.settlement_chain + ")" : ""), r.settlement_tx_hash || "\u2014",
         r.tn10_sandbox ? h("span", { className: "badge sbx", "data-kasgate-sandbox-badge": "", text: "tn10_sandbox" }) : null));
