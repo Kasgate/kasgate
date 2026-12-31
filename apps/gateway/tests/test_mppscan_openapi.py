@@ -118,7 +118,7 @@ async def test_listed_endpoints_are_paid_operations(
     info = op["x-payment-info"]
     assert [o["intent"] for o in info["offers"]] == ["charge", "session"]
     assert all(o["amount"] == "60000000" for o in info["offers"])
-    assert info["price"] == {"mode": "fixed", "amount": "0.6"}
+    assert info["price"] == {"mode": "fixed", "currency": "KAS", "amount": "0.6"}
     assert set(doc["paths"]["/p/multi"]) == {"get", "post"}
     assert "requestBody" in doc["paths"]["/p/multi"]["post"]
     directory = (await client.get("/v1/directory")).json()
@@ -142,7 +142,7 @@ async def test_usd_and_prepaid_only_offers(
     usd = doc["paths"]["/p/usd-feed"]["get"]["x-payment-info"]
     _assert_paid_operation(doc["paths"]["/p/usd-feed"]["get"])
     assert all(o["amount"] is None for o in usd["offers"])
-    assert usd["price"] == {"mode": "dynamic"}
+    assert usd["price"] == {"mode": "dynamic", "currency": "KAS"}
     prepaid = doc["paths"]["/p/prepaid-feed"]["get"]["x-payment-info"]
     assert [o["intent"] for o in prepaid["offers"]] == ["session"]
 

@@ -21,6 +21,7 @@ import logging
 import re
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Final
 from urllib.parse import urlsplit
 
@@ -214,6 +215,22 @@ async def load_listed_endpoints(maker: async_sessionmaker[AsyncSession]) -> list
     return listed
 
 
+FAVICON_PATH: Final = Path(__file__).resolve().parent / "static" / "favicon.ico"
+
+
+def _unique_protocols(protocols: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Advertise each protocol once; offers[] retains all supported payment intents."""
+    seen: set[str] = set()
+    unique: list[dict[str, Any]] = []
+    for protocol in protocols:
+        names = set(protocol)
+        if names & seen:
+            continue
+        seen.update(names)
+        unique.append(protocol)
+    return unique
+
+
 def _kas_decimal(sompi: int) -> str:
     text = sompi_to_kas(sompi)
     if "." in text:
@@ -245,11 +262,12 @@ def payment_info(endpoint: ListedEndpoint) -> dict[str, Any]:
     protocols.append({"mpp": {"method": "kaspa", "intent": "session", "currency": "KAS"}})
 
     price: dict[str, Any]
+    # Discovery prices describe the KAS amount payable at request time.
     if dynamic or endpoint.price_sompi is None:
-        price = {"mode": "dynamic"}
+        price = {"mode": "dynamic", "currency": "KAS"}
     else:
-        price = {"mode": "fixed", "amount": _kas_decimal(endpoint.price_sompi)}
-    result: dict[str, Any] = {"offers": offers, "price": price, "protocols": protocols}
+        price = {"mode": "fixed", "currency": "KAS", "amount": _kas_decimal(endpoint.price_sompi)}
+    result: dict[str, Any] = {"offers": offers, "price": price, "protocols": _unique_protocols(protocols)}
     if not endpoint.prepaid_only:
         settings = get_settings()
         offer: dict[str, Any] = {
@@ -574,6 +592,20 @@ def install_discovery_routes(app: FastAPI) -> None:
     async def openapi_discovery(request: Request) -> Response:
         document = await discovery_document(request.app)
         return JSONResponse(content=document, headers={"Cache-Control": DISCOVERY_CACHE_CONTROL})
+
+    favicon_bytes = FAVICON_PATH.read_bytes()
+
+    @app.api_route("/favicon.ico", methods=["GET", "HEAD"], include_in_schema=False)
+    async def favicon(request: Request) -> Response:
+        return Response(
+            content=b"" if request.method == "HEAD" else favicon_bytes,
+            media_type="image/x-icon",
+            headers={
+                "Cache-Control": "public, max-age=86400",
+                "Content-Length": str(len(favicon_bytes)),
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
 
     @app.get("/.well-known/402index-verify.txt", include_in_schema=False)
     async def index402_verify() -> Response:
