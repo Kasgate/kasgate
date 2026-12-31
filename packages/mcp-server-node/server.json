@@ -3,7 +3,7 @@
   "name": "app.kasgate/mcp-server",
   "title": "KasGate MCP Server",
   "description": "MCP server and Kaspa agent wallet for KasGate HTTP 402 and MPP endpoints.",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "repository": {
     "url": "https://github.com/Kasgate/kasgate",
     "source": "github",
@@ -14,7 +14,7 @@
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "@kasgate/mcp-server",
-      "version": "0.1.5",
+      "version": "0.1.6",
       "runtimeHint": "npx",
       "transport": {
         "type": "stdio"
@@ -142,6 +142,19 @@
           "description": "Optional override for the Kaspa REST API base URL.",
           "isRequired": false,
           "isSecret": false
+        },
+        {
+          "name": "KASGATE_AGENT_CAPS",
+          "description": "Optional JSON mapping agent key ids, labels, or agent budget key prefixes or sha256 ids to maxPerCallKas and dailyLimitKas caps, enforced locally before paying.",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "KASGATE_AGENT_CAPS_FILE",
+          "description": "Optional path to a per agent caps JSON file. When unset or empty, defaults to agent-caps.json next to the spend ledger when present.",
+          "isRequired": false,
+          "isSecret": false,
+          "format": "filepath"
         }
       ]
     }
