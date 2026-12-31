@@ -20,7 +20,15 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Annotated, Any, Final, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 
 from app.config import KaspaNetwork
 from app.kaspa_types import SompiStr, serialized_script_public_key, validate_kaspa_address, validate_tx_id
@@ -195,6 +203,14 @@ class ExactV2Extra(V2Model):
     finality: Literal["accepted"]
     transactionEncoding: Literal["kaspa-sdk-safe-json-v2.0.0"]
     payToScriptPublicKey: Annotated[str, Field(pattern=SCRIPT_PUBLIC_KEY_PATTERN, max_length=1_024)]
+    paymentOutputIndex: Uint32 | None = None
+    assetKind: Literal["native"] | None = None
+    assetDecimals: Literal[8] | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_none(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        dumped: dict[str, Any] = handler(self)
+        return {k: v for k, v in dumped.items() if v is not None}
 
     @field_validator("payToScriptPublicKey", mode="before")
     @classmethod
@@ -265,7 +281,9 @@ class PaymentIdentifierExtension(V2Model):
 
 
 class PaymentExtensions(V2Model):
-    payment_identifier: PaymentIdentifierExtension = Field(alias="payment-identifier")
+    model_config = ConfigDict(extra="allow", frozen=True, populate_by_name=True)
+
+    payment_identifier: PaymentIdentifierExtension | None = Field(default=None, alias="payment-identifier")
 
     @classmethod
     def required_identifier(cls, identifier: str | None = None) -> Self:
@@ -320,11 +338,14 @@ class ExactV2PaymentPayload(V2Model):
     x402Version: Literal[2]
     accepted: ExactV2Requirements
     payload: ExactV2TransactionPayload
+    resource: ResourceInfo | None = None
     extensions: PaymentExtensions | None = None
 
     @property
     def payment_identifier(self) -> str | None:
-        return None if self.extensions is None else self.extensions.payment_identifier.info.id
+        if self.extensions is None or self.extensions.payment_identifier is None:
+            return None
+        return self.extensions.payment_identifier.info.id
 
 
 class KaspaSettlementExtension(V2Model):

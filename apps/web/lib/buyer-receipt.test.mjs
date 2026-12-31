@@ -1319,3 +1319,45 @@ test("dashboard sales summary shows exactly eight KAS decimals", () => {
   assert.equal(computeSalesSummary({}).totalKasFormatted, "0.00000000 KAS");
   assert.equal(formatKasSummary(0.6), "0.60000000 KAS");
 });
+
+function signedStatus(html) {
+  const match = html.match(/data-testid="receipt-signed-status">([^<]*)</);
+  assert.ok(match);
+  return match[1];
+}
+
+test("dashboard receipt shows Signed when a receipt signature exists", () => {
+  const signature = "ab".repeat(64);
+  const receipts = [
+    { receipt_proof: { signature } },
+    { receipt_proof: { gateway_signature: signature } },
+    { receipt_proof: { key_id: "k1" }, public_signed_receipt: { signature } },
+  ].map((fields) => fromPayOrder({ ...previewOrder, ...fields }));
+  for (const receipt of receipts) {
+    assert.equal(receipt.signed_receipt.signed, true);
+    assert.equal(receipt.signed_receipt.signature, signature);
+  }
+  for (const html of renderPreview(receipts)) {
+    assert.equal(signedStatus(html), BUYER_RECEIPT_COPY.verifiedBadge);
+  }
+});
+
+test("dashboard receipt shows Not available when no receipt signature exists", () => {
+  const receipts = [
+    {},
+    { receipt_proof: { key_id: "k1" } },
+    { receipt_proof: { signature: "" } },
+    { receipt_proof: { signature: "   ", gateway_signature: " \t " } },
+    { receipt_proof: { signature: null, gateway_signature: null } },
+    { receipt_proof: { signature: { value: "bad" }, gateway_signature: 123 } },
+    { public_signed_receipt: {} },
+    { public_signed_receipt: { signature: "   " } },
+  ].map((fields) => fromPayOrder({ ...previewOrder, ...fields }));
+  for (const receipt of receipts) {
+    assert.equal(receipt.signed_receipt.signed, false);
+    assert.equal(receipt.signed_receipt.signature, null);
+  }
+  for (const html of renderPreview(receipts)) {
+    assert.equal(signedStatus(html), BUYER_RECEIPT_COPY.notAvailable);
+  }
+});

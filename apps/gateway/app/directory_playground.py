@@ -25,7 +25,7 @@ import math
 import re
 import time
 import uuid
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Annotated, Any, Final
 from urllib.parse import urlencode, urlsplit
@@ -155,6 +155,8 @@ class _DemoTxCache:
     expires_at: float = 0.0
     lock: asyncio.Lock | None = None
     loop: asyncio.AbstractEventLoop | None = None
+    listing_refresh: asyncio.Task[str] | None = None
+    listing_timed_out: bool = False
 
 
 _demo_tx_cache = _DemoTxCache()
@@ -287,6 +289,51 @@ async def resolve_demo_query_for(slug: str, settings: Settings, client: httpx.As
     if settings.kaspa_network == "kaspa:testnet-10" and param is not None:
         query[param] = await _testnet_demo_tx(client)
     return query
+
+
+_DEMO_LISTING_WAIT_SECONDS: Final = 0.3
+
+
+def needs_listing_demo_tx(slugs: Iterable[str], settings: Settings) -> bool:
+    return settings.kaspa_network == "kaspa:testnet-10" and any(slug in _TX_DEMO_PARAMS for slug in slugs)
+
+
+def _consume_listing_refresh(task: asyncio.Task[str]) -> None:
+    if not task.cancelled():
+        task.exception()
+
+
+async def listing_demo_tx(settings: Settings, client: httpx.AsyncClient | None) -> str | None:
+    """One bounded read of the shared playground transaction for all examples in a Testnet 10 response."""
+    if settings.kaspa_network != "kaspa:testnet-10":
+        return None
+    try:
+        cache = _demo_tx_cache
+        if cache.tx_id is not None and _demo_clock() < cache.expires_at:
+            value: str | None = cache.tx_id
+        else:
+            if client is None:
+                return _DEMO_TX_ID_TESTNET
+            loop = asyncio.get_running_loop()
+            task = cache.listing_refresh
+            if task is None or task.done() or task.get_loop() is not loop:
+                task = loop.create_task(_testnet_demo_tx(client))
+                task.add_done_callback(_consume_listing_refresh)
+                cache.listing_refresh = task
+                cache.listing_timed_out = False
+            if cache.listing_timed_out:
+                return _DEMO_TX_ID_TESTNET
+            # The lookup keeps running after a short wait so that later responses can use its cached result.
+            done, _ = await asyncio.wait({task}, timeout=_DEMO_LISTING_WAIT_SECONDS)
+            if not done:
+                cache.listing_timed_out = True
+                return _DEMO_TX_ID_TESTNET
+            value = task.result()
+        if isinstance(value, str) and _DEMO_TX_RE.fullmatch(value):
+            return value
+    except Exception as exc:
+        logger.warning("listing Testnet 10 demo transaction lookup failed: %s", type(exc).__name__)
+    return _DEMO_TX_ID_TESTNET
 
 
 # GateKeeper answers 404 on its base path; its read only network status lives under this subpath.

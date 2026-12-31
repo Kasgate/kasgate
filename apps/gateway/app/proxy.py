@@ -212,6 +212,7 @@ from app.schemas import (
     HEADER_TRIAL_OFFER,
     HEADER_TRIAL_RECEIPT,
     HEADER_TRIAL_REMAINING,
+    HEADER_X_PAYMENT,
     K402_VERSION,
     MAX_HEADER_BYTES,
     NONCE_RE,
@@ -2408,6 +2409,15 @@ async def _paywalled_proxy(
     path: str = "",
 ) -> Response:
     signature_header = request.headers.get(HEADER_PAYMENT_SIGNATURE)
+    x_payment_header = request.headers.get(HEADER_X_PAYMENT)
+    if signature_header is not None and x_payment_header is not None:
+        return _error(
+            400,
+            "invalid_payment_header",
+            f"send either {HEADER_PAYMENT_SIGNATURE} or {HEADER_X_PAYMENT}, not both",
+        )
+    if not signature_header and x_payment_header is not None:
+        signature_header = x_payment_header
     k402_header = request.headers.get(HEADER_K402_PAYMENT)
     prepaid_header = request.headers.get(HEADER_PREPAID_DEBIT)
     agent_key_header = request.headers.get(HEADER_AGENT_BUDGET_KEY)
@@ -3321,6 +3331,21 @@ async def _pay_with_k402(
     verify_offer = offer
     if mpp_quote is not None:
         quoted = _mpp_exact_offer(offer, mpp_quote)
+        if (
+            quoted is not None
+            and quoted.fee_sompi
+            != compute_fee_split(quoted.total_sompi, fee_bps=endpoint_x402_fee_bps(endpoint.agent_roles)).fee_sompi
+        ):
+            await _release_k402_locks(redis, tx_id, payment_id)
+            return await _challenge_error(
+                request,
+                redis,
+                endpoint,
+                merchant_address,
+                oracle,
+                "fee_rate_mismatch",
+                "the MPP charge challenge uses a different fee rate; pay the fresh challenge",
+            )
         if quoted is None:
             await _release_k402_locks(redis, tx_id, payment_id)
             return await _challenge_error(

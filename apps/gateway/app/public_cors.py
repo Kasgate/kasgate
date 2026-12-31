@@ -15,7 +15,7 @@ from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 PUBLIC_ALLOW_HEADERS: Final = (
-    "PAYMENT-SIGNATURE, X-KasGate-Prepaid, X-KasGate-Agent-Key, X-KasGate-Trial, X-KasGate-Max-Price, "
+    "PAYMENT-SIGNATURE, X-PAYMENT, X-KasGate-Prepaid, X-KasGate-Agent-Key, X-KasGate-Trial, X-KasGate-Max-Price, "
     "X-KasGate-Expected-Price-Sompi, X-KasGate-Max-Drift-Bps, X-KasGate-Max-Price-Sompi, Authorization, Content-Type"
 )
 PUBLIC_EXPOSE_HEADERS: Final = (

@@ -1471,7 +1471,25 @@ def _seller_info(
     return SellerInfo(display_name=display_name, reputation=_reputation(sellers.get(merchant_id), moment))
 
 
-async def _build_directory(session: AsyncSession, redis: Redis) -> DirectoryManifest:
+def _listing_http_client(request: Request) -> httpx.AsyncClient | None:
+    # Read safely so that listing responses never fail because the lookup client is unavailable.
+    client = getattr(request.app.state, "http_client", None)
+    return client if isinstance(client, httpx.AsyncClient) else None
+
+
+async def _listing_demo_tx(slugs: list[str], settings: Settings, client: httpx.AsyncClient | None) -> str | None:
+    if client is None or settings.kaspa_network != "kaspa:testnet-10":
+        return None
+    from app.directory_playground import listing_demo_tx, needs_listing_demo_tx
+
+    if not needs_listing_demo_tx(slugs, settings):
+        return None
+    return await listing_demo_tx(settings, client)
+
+
+async def _build_directory(
+    session: AsyncSession, redis: Redis, client: httpx.AsyncClient | None = None
+) -> DirectoryManifest:
     settings = get_settings()
     rows = (
         await session.execute(
@@ -1505,6 +1523,9 @@ async def _build_directory(session: AsyncSession, redis: Redis) -> DirectoryMani
             )
         ).all()
         dispute_counts_30d = {ep_id: int(cnt) for ep_id, cnt in dispute_rows}
+    demo_tx_id = await _listing_demo_tx(
+        [row[0].slug for row in rows if not (_endpoint_example_url(row[0]) or "").strip()], settings, client
+    )
     entries: list[DirectoryEntry] = []
     for endpoint, display_name, pay_to in rows:
         if pay_to is None:
@@ -1528,8 +1549,8 @@ async def _build_directory(session: AsyncSession, redis: Redis) -> DirectoryMani
                 price_usd=None if endpoint.price_usd_micros is None else usd_micros_to_usd(endpoint.price_usd_micros),
                 allowed_methods=list(endpoint.allowed_methods),
                 proxy_url=f"{settings.public_base_url}{PROXY_PATH_PREFIX}/{endpoint.slug}",
-                input_schema=_listing_inputs(endpoint, settings)[0],
-                example_url=_listing_inputs(endpoint, settings)[1],
+                input_schema=_listing_inputs(endpoint, settings, demo_tx_id)[0],
+                example_url=_listing_inputs(endpoint, settings, demo_tx_id)[1],
                 prepaid_only=endpoint.prepaid_only,
                 free_trial_calls=endpoint.free_trial_calls,
                 reputation=_reputation(by_slug.get(endpoint.slug), moment),
@@ -1576,7 +1597,7 @@ async def _cache_hides_agents(session: AsyncSession, items: list[Any]) -> bool:
     return bool(await hidden_agent_slugs(session, slugs))
 
 
-async def _directory_body(session: AsyncSession, redis: Redis) -> str | bytes:
+async def _directory_body(session: AsyncSession, redis: Redis, client: httpx.AsyncClient | None = None) -> str | bytes:
     try:
         cached = await redis.get(DIRECTORY_CACHE_KEY)
     except RedisError:
@@ -1589,7 +1610,7 @@ async def _directory_body(session: AsyncSession, redis: Redis) -> str | bytes:
         parsed = json.loads(cached)
         if not await _cache_hides_agents(session, list(parsed.get("endpoints", []))):
             return cached
-    body = (await _build_directory(session, redis)).model_dump_json()
+    body = (await _build_directory(session, redis, client)).model_dump_json()
     try:
         await redis.set(DIRECTORY_CACHE_KEY, body, ex=DIRECTORY_CACHE_TTL_SECONDS)
     except RedisError:
@@ -1655,6 +1676,7 @@ async def public_latest_settlement(
 
 @router.get("/directory", response_model=DirectoryManifest, tags=["public"])
 async def directory(
+    request: Request,
     session: DbSession,
     redis: Annotated[Redis, Depends(get_redis)],
     role: AgentRole | None = Query(default=None, description="Only endpoints tagged with this agent role."),
@@ -1667,7 +1689,8 @@ async def directory(
     ),
 ) -> Response:
     headers = {"Cache-Control": f"public, max-age={DIRECTORY_CACHE_TTL_SECONDS}"}
-    body = await _directory_body(session, redis)
+    demo_client = _listing_http_client(request) if get_settings().kaspa_network == "kaspa:testnet-10" else None
+    body = await _directory_body(session, redis, demo_client)
     if '"listing_type":"agent"' in (body.decode("utf-8", errors="ignore") if isinstance(body, bytes) else body):
         headers["Cache-Control"] = "no-store"
     if role is None and max_kas is None:
@@ -1826,11 +1849,13 @@ def _endpoint_example_url(endpoint: Endpoint) -> str | None:
     return value if isinstance(value, str) else None
 
 
-def _listing_inputs(endpoint: Endpoint, settings: Settings) -> tuple[dict[str, object], str]:
+def _listing_inputs(
+    endpoint: Endpoint, settings: Settings, demo_tx_id: str | None = None
+) -> tuple[dict[str, object], str]:
     """Non null (input_schema, example_url) for one public listing."""
     return (
         listing_input_schema(endpoint.slug, _endpoint_input_schema(endpoint)),
-        listing_example_url(endpoint.slug, settings, _endpoint_example_url(endpoint)),
+        listing_example_url(endpoint.slug, settings, _endpoint_example_url(endpoint), demo_tx_id=demo_tx_id),
     )
 
 
@@ -1838,6 +1863,7 @@ def _catalog_item(
     endpoint: Endpoint,
     *,
     network: str,
+    demo_tx_id: str | None = None,
     paid_url: str,
     reputation: Reputation,
     seller: SellerInfo,
@@ -1870,7 +1896,9 @@ def _catalog_item(
         ),
         paid_url=paid_url,
         input_schema=listing_input_schema(endpoint.slug, _endpoint_input_schema(endpoint)),
-        example_url=listing_example_url(endpoint.slug, get_settings(), _endpoint_example_url(endpoint)),
+        example_url=listing_example_url(
+            endpoint.slug, get_settings(), _endpoint_example_url(endpoint), demo_tx_id=demo_tx_id
+        ),
         prepaid_only=endpoint.prepaid_only,
         free_trial_calls=endpoint.free_trial_calls,
         reputation=reputation,
@@ -1905,7 +1933,9 @@ async def _listed_catalog_rows(session: AsyncSession) -> list[tuple[Endpoint, st
     return [(endpoint, encode_catalog_cursor(endpoint.created_at, endpoint.id), name) for endpoint, name in ordered]
 
 
-async def _catalog_snapshot(session: AsyncSession, redis: Redis) -> dict[str, Any]:
+async def _catalog_snapshot(
+    session: AsyncSession, redis: Redis, client: httpx.AsyncClient | None = None
+) -> dict[str, Any]:
     try:
         cached = await redis.get(CATALOG_CACHE_KEY)
     except RedisError:
@@ -1928,12 +1958,16 @@ async def _catalog_snapshot(session: AsyncSession, redis: Redis) -> dict[str, An
     sellers, by_slug = await load_reputation(session)
     health = await load_node_health(redis, [row[0].slug for row in packed if "kaspa-node" in row[0].agent_roles])
     moment = datetime.now(UTC)
+    demo_tx_id = await _listing_demo_tx(
+        [row[0].slug for row in packed if not (_endpoint_example_url(row[0]) or "").strip()], settings, client
+    )
     entries: list[dict[str, Any]] = []
     public_items: list[dict[str, Any]] = []
     for endpoint, cursor, seller_name in packed:
         item = _catalog_item(
             endpoint,
             network=settings.kaspa_network,
+            demo_tx_id=demo_tx_id,
             paid_url=f"{settings.public_base_url}{PROXY_PATH_PREFIX}/{endpoint.slug}",
             reputation=_reputation(by_slug.get(endpoint.slug), moment),
             seller=_seller_info(seller_name, endpoint.merchant_id, sellers, moment),
@@ -2047,7 +2081,8 @@ async def build_catalog_response(
     query = (q or "").strip()
     if len(query) > CATALOG_QUERY_MAX_LENGTH:
         raise HTTPException(status_code=422, detail=f"q must be at most {CATALOG_QUERY_MAX_LENGTH} characters")
-    snapshot = await _catalog_snapshot(session, redis)
+    demo_client = _listing_http_client(request) if get_settings().kaspa_network == "kaspa:testnet-10" else None
+    snapshot = await _catalog_snapshot(session, redis, demo_client)
     page = _paginate_catalog(
         snapshot,
         limit=limit,
@@ -2230,7 +2265,8 @@ async def well_known_x402(
 async def catalog_item(
     slug: str, request: Request, session: DbSession, redis: Annotated[Redis, Depends(get_redis)]
 ) -> Response:
-    snapshot = await _catalog_snapshot(session, redis)
+    demo_client = _listing_http_client(request) if get_settings().kaspa_network == "kaspa:testnet-10" else None
+    snapshot = await _catalog_snapshot(session, redis, demo_client)
     match = next((entry["item"] for entry in snapshot["entries"] if entry["item"]["slug"] == slug), None)
     if match is None:
         body = X402ErrorBody(error="endpoint_not_found", message=f"no listed endpoint with slug '{slug}'")
