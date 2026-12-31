@@ -1,6 +1,7 @@
 import type { NextRequest } from "next/server";
 import type { NextResponse } from "next/server";
 import { buildCreatePayload } from "@/lib/server/endpoint-input";
+import { parseAgentListingBody } from "@/lib/seller-agent-listing";
 import { gatewayRequest } from "@/lib/server/gateway";
 import { fromGatewayFailure, isAuth, jsonError, jsonOk, readJsonBody, requireSession } from "@/lib/server/route";
 import { stringifyWithIntegers } from "@/lib/safe-json";
@@ -20,6 +21,14 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   if (!isAuth(auth)) return auth;
   const body = await readJsonBody(request);
   if (!body) return jsonError("Request body must be a JSON object", 400);
+
+  // Agent listings use the same signed in session and are forwarded as the proposed agent body (see lib/seller-agent-listing.ts).
+  if (body.listing_type !== undefined && body.listing_type !== "api") {
+    const agent = parseAgentListingBody(body);
+    if (!agent.ok) return jsonError(agent.error, 422, "invalid_request");
+    const sent = await gatewayRequest<unknown>("/v1/endpoints", { method: "POST", bearer: auth.token, body: JSON.stringify(agent.payload) });
+    return sent.ok ? jsonOk(sent.data, 201) : fromGatewayFailure(sent);
+  }
 
   const built = await buildCreatePayload(body);
   if (!built.ok) return jsonError(built.error, 422);

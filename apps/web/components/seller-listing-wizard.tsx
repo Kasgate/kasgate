@@ -25,6 +25,8 @@ import { formatKas, meetsOutputFloor, parseKasToSompi } from "@/lib/sompi";
 import { usePricing } from "@/lib/use-pricing";
 import type { EndpointRead, MerchantRead } from "@/lib/types";
 import { CopyButton } from "./copy-button";
+import { SellerAgentListingForm } from "./seller-agent-listing-form";
+import type { ListingTypeChoice } from "@/lib/seller-agent-listing";
 import { SellerProceedsPreview } from "./seller-proceeds-preview";
 import { CurrencyToggle, Field } from "./ui";
 
@@ -43,6 +45,7 @@ export function SellerListingWizard({ initialSignedIn }: { initialSignedIn: bool
   const [session, setSession] = useState<SessionState>(initialSignedIn ? "checking" : "signedOut");
   const [merchant, setMerchant] = useState<MerchantRead | null>(null);
   const [step, setStep] = useState<1 | 2 | 3>(1);
+  const [listingType, setListingType] = useState<ListingTypeChoice>("api");
 
   const [upstreamUrl, setUpstreamUrl] = useState("");
   const [name, setName] = useState("");
@@ -173,6 +176,38 @@ export function SellerListingWizard({ initialSignedIn }: { initialSignedIn: bool
 
   return (
     <div className="min-w-0">
+      <fieldset className="mb-6" data-sell-type="">
+        <legend className="label">What are you listing?</legend>
+        <div className="grid gap-2 sm:grid-cols-2">
+          {(
+            [
+              ["api", "API", "A public HTTPS API that buyers pay per call."],
+              ["agent", "Agent", "An AI agent that others connect to over REST, Webhook, MCP or A2A."],
+            ] as const
+          ).map(([value, label, hint]) => (
+            <label
+              key={value}
+              className={`flex cursor-pointer items-start gap-3 rounded-lg border p-3 text-sm ${listingType === value ? "border-kas-600 bg-kas-950/40" : "border-zinc-800 bg-zinc-950"}`}
+            >
+              <input
+                type="radio"
+                name={`${uid}-type`}
+                value={value}
+                checked={listingType === value}
+                onChange={() => setListingType(value)}
+                className="mt-0.5 h-4 w-4 accent-emerald-500"
+                data-sell-type-option={value}
+              />
+              <span className="min-w-0">
+                <span className="block font-medium text-zinc-100">{label}</span>
+                <span className="block text-xs text-zinc-500">{hint}</span>
+              </span>
+            </label>
+          ))}
+        </div>
+      </fieldset>
+
+      {listingType === "api" ? (
       <ol className="mb-6 grid grid-cols-3 gap-2" aria-label="Listing steps">
         {STEPS.map((label, i) => {
           const n = (i + 1) as 1 | 2 | 3;
@@ -194,6 +229,7 @@ export function SellerListingWizard({ initialSignedIn }: { initialSignedIn: bool
           );
         })}
       </ol>
+      ) : null}
 
       {session === "signedOut" && step !== 3 ? (
         <div className="card mb-6 flex flex-col gap-3 border-kas-800/60 bg-kas-950/20 p-4 sm:flex-row sm:items-center sm:justify-between" data-sell-signin="">
@@ -214,7 +250,11 @@ export function SellerListingWizard({ initialSignedIn }: { initialSignedIn: bool
         </div>
       ) : null}
 
-      {step === 1 ? (
+      {listingType === "agent" ? (
+        <SellerAgentListingForm signedIn={session === "signedIn"} signedOut={session === "signedOut"} onSignedOut={() => setSession("signedOut")} />
+      ) : null}
+
+      {listingType === "api" && step === 1 ? (
         <section className="card min-w-0 space-y-5 p-4 sm:p-6" aria-labelledby={`${uid}-s1`}>
           <div>
             <h2 id={`${uid}-s1`} className="text-lg font-semibold text-zinc-100">
@@ -305,7 +345,7 @@ export function SellerListingWizard({ initialSignedIn }: { initialSignedIn: bool
         </section>
       ) : null}
 
-      {step === 2 ? (
+      {listingType === "api" && step === 2 ? (
         <section className="card min-w-0 space-y-5 p-4 sm:p-6" aria-labelledby={`${uid}-s2`}>
           <div>
             <h2 id={`${uid}-s2`} className="text-lg font-semibold text-zinc-100">
@@ -444,7 +484,7 @@ export function SellerListingWizard({ initialSignedIn }: { initialSignedIn: bool
         </section>
       ) : null}
 
-      {step === 3 && created ? (
+      {listingType === "api" && step === 3 && created ? (
         <section className="card min-w-0 space-y-5 p-4 sm:p-6" aria-labelledby={`${uid}-s3`} data-sell-result="">
           <div>
             <h2 id={`${uid}-s3`} className="text-lg font-semibold text-zinc-100">
