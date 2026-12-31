@@ -1477,10 +1477,11 @@ paths:
       - public
       operationId: getFeeSchedule
       summary: Get the fee schedule
-      description: 'The public fee schedule. HTTP 402 clients opt into fee version 2 (1.0 %) by sending
-        X-KasGate-Fee-Version: 2 on the probe and on the paid retry; a fee version 2 challenge carries
-        extra.feeVersion = 2 and extra.feeBps = 100 and its response carries X-KasGate-Fee-Version: 2. Any other
-        header value is refused with 400 unsupported_fee_version.'
+      description: 'The public fee schedule. On every network, standard HTTP 402 endpoints always charge 1.0 %,
+        rounded up to a whole sompi, with a minimum fee of 0.2 KAS. KasRelay charges 1.5 % with the same minimum.
+        An absent X-KasGate-Fee-Version header, or the value 1 or 2, returns a challenge with extra.feeVersion = 2
+        and extra.feeBps (100 for standard endpoints, 150 for KasRelay); its response carries X-KasGate-Fee-Version: 2.
+        Any other header value is refused with 400 unsupported_fee_version.'
       security: []
       responses:
         '200':
@@ -6715,7 +6716,8 @@ components:
 
         ``amount_sompi`` is the merchant output only; ``facilitator_fee.sompi`` is the exact KasGate fee for the offer total
 
-        ``amount_sompi + facilitator_fee.sompi`` (``max(ceil(total * 1.5 %), MIN_OUTPUT_SOMPI)``), and the total is at least
+        ``amount_sompi + facilitator_fee.sompi``: 1% of the total, rounded up to a whole sompi, with a minimum of
+        0.2 KAS (KasRelay endpoints: 1.5%). The total is at least
 
         ``3 * MIN_OUTPUT_SOMPI`` (0.6 KAS).'
       properties:
@@ -8117,10 +8119,10 @@ components:
       type: object
     PaymentRequiredExtra:
       additionalProperties: false
-      description: 'Scheme-specific metadata locked into the challenge. kasUsdRate and quotedAt (both or neither)
-        are present on USD-priced quotes. feeVersion and feeBps (both or neither) are present on fee version 2
-        challenges, issued when the request carries X-KasGate-Fee-Version: 2. Without them the challenge is the
-        legacy v1 shape at 150 bps (the v1 fallback retires on 2026-12-31).
+      description: 'Metadata specific to the scheme and locked into the challenge. kasUsdRate and quotedAt (both or neither)
+        are present on USD priced quotes. feeVersion and feeBps (both or neither) are present on every newly issued
+        challenge on every network. The gateway always issues feeVersion = 2, with feeBps = 100 for standard
+        endpoints and 150 for KasRelay.
         Clients validate feeBps and refuse a challenge outside 0..150.'
       minProperties: 2
       properties:
@@ -8153,14 +8155,14 @@ components:
           type: object
         gatekeeper_402:
           additionalProperties: true
-          description: 'HTTP 402: 1.0 % (v2_fee_bps) for clients that send X-KasGate-Fee-Version: 2. v1_fallback_fee_bps
-            (150) is the legacy rate for clients without the header until v1_fallback_retirement_target. Calls of at
-            least direct_l1_min_sompi (20 KAS) settle directly on L1; smaller calls are cheaper through a vault
-            (prepaid balance or channel).'
+          description: 'HTTP 402: always 1.0 % (v2_fee_bps) for standard endpoints on every network, rounded up
+            to a whole sompi, with a minimum fee of 0.2 KAS. v1_fallback_fee_bps and v1_fallback_retirement_target are
+            null on every network. Clients may prefer a vault or voucher below direct_l1_min_sompi (20 KAS) on Testnet
+            10; the gateway accepts direct L1 from the 0.6 KAS minimum.'
           type: object
         kasrelay:
           additionalProperties: true
-          description: Placeholder rate (1.5 %); not billed yet.
+          description: Live KasRelay rate (1.5 % of metered spend, minimum fee output 0.2 KAS).
           type: object
         min_vault_close_sompi:
           type: integer

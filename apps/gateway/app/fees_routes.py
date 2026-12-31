@@ -37,7 +37,10 @@ class X402Fees(BaseModel):
     min_fee_sompi: int = FEE_MIN_SOMPI
     direct_l1_min_sompi: int = Field(
         default=X402_DIRECT_L1_MIN_SOMPI,
-        description="Clients prefer vault / voucher below this amount; the gateway accepts direct L1 at every amount.",
+        description=(
+            "Clients may prefer a vault or voucher below this amount on Testnet 10; "
+            "the gateway accepts direct L1 from the 0.6 KAS minimum."
+        ),
     )
 
 
