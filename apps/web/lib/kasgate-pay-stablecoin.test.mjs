@@ -1,3 +1,4 @@
+import { EXCHANGE_PAY_COPY } from "./exchange-pay-copy.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import vm from "node:vm";
@@ -960,6 +961,13 @@ test("auto.js: Direct KAS Pay QR defaults to Amount QR and toggles cleanly to Pl
   assert.equal(byAttr(rows, "data-kasgate-direct-kas").textContent, "499.9 KAS");
   const labels = findAll(rows, (n) => n.tagName === "BUTTON").map((b) => b.getAttribute("aria-label"));
   assert.deepEqual(labels, ["Copy exact KAS amount", "Copy TN10 deposit address"]);
+  const exchange = byAttr(root, "data-kasgate-exchange-pay");
+  assert.ok(exchange);
+  assert.ok(byAttr(exchange, "data-kasgate-direct-pay-rows"));
+  assert.ok(exchange.textContent.includes(EXCHANGE_PAY_COPY.label));
+  const exchangeSteps = byAttr(exchange, "data-kasgate-exchange-steps");
+  assert.equal(exchangeSteps.tagName, "OL");
+  assert.deepEqual(findAll(exchangeSteps, (n) => n.tagName === "LI").map((n) => n.textContent), [...EXCHANGE_PAY_COPY.steps]);
   api.close();
 });
 
