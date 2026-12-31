@@ -680,3 +680,126 @@ test("gateway Pay tax CSV proxy preserves appended refund columns and rows", asy
   assert.equal(await response.text(), csv);
   assert.equal(response.headers.get("X-KasGate-Export-Truncated"), "false");
 });
+
+test("merchant name fallback applies only when every receipt source is missing or blank", () => {
+  for (const missing of [null, undefined, "", "   ", "\t\n"]) {
+    const payload = { session_id: VALID_SESSION_ID, merchant_name: missing, merchant_display_name: missing };
+    assert.equal(normalizeBuyerTaxReceipt(payload).merchant_name, "KasGate Merchant");
+    assert.equal(fromPaySession(payload, { merchant_display_name: missing }).merchant_name, "KasGate Merchant");
+    assert.equal(fromPayOrder({ ...payload, reconciliation_status: "reconciled" }, missing).merchant_name, "KasGate Merchant");
+
+    const named = { ...payload, display_name: "  KasGate Demo Store  " };
+    assert.equal(normalizeBuyerTaxReceipt(named).merchant_name, "KasGate Demo Store");
+    assert.equal(fromPaySession(named).merchant_name, "KasGate Demo Store");
+    assert.equal(fromPayOrder({ ...named, reconciliation_status: "reconciled" }, missing).merchant_name, "KasGate Demo Store");
+  }
+});
+
+test("dashboard refund CSV orders completed refunds after their own orders with blank sale amounts", () => {
+  const order = (suffix, refunds) => ({
+    session_id: "pay_" + suffix.repeat(32),
+    order_id: "ORD-" + suffix,
+    invoice_id: "INV-" + suffix,
+    receipt_id: "rcpt-" + suffix,
+    status: "settled",
+    reconciliation_status: "reconciled",
+    amount_usd: "10.00",
+    gross_sompi: 10000000000,
+    kas_amount: "100.00000000",
+    kas_usd_rate: "0.1",
+    platform_fee_kas: "0.20000000",
+    net_settlement_kas: "99.80000000",
+    refunded_usd: "1.00",
+    refunded_kas: "10.00000000",
+    refunds,
+  });
+  const refund = (id, status, sompi, extra = {}) => ({
+    refund_id: id,
+    status,
+    asset: "KAS",
+    refund_sompi: sompi,
+    tx_hash: id + "-tx",
+    created_at: "2026-12-30T09:00:00Z",
+    completed_at: "2026-12-30T09:05:00Z",
+    ...extra,
+  });
+  const first = order("a", [
+    refund("a1", "completed", 0),
+    refund("pending", "awaiting_payout", 500),
+    refund("a2", "completed", "150000000", { refund_kas: "99" }),
+  ]);
+  const second = order("b", [
+    refund("b1", "completed", 1),
+    refund("b2", "completed", "123456789012345678901"),
+    refund("cancelled", "cancelled", 1),
+  ]);
+  const third = order("c", [refund("pending-c", "awaiting_payout", 1)]);
+  const csv = parseCsv(toCsv(PAY_ORDER_REFUND_EXPORT_COLUMNS, payOrderExportRowsWithRefunds([first, second, third])));
+  const [headers, ...body] = csv;
+  assert.deepEqual(headers, [
+    ...PAY_ORDER_EXPORT_COLUMNS,
+    "row_type", "refund_id", "refund_txid", "refund_kas", "refund_date_utc",
+  ]);
+  const records = body.map((cells) => Object.fromEntries(headers.map((h, i) => [h, cells[i]])));
+  assert.deepEqual(
+    records.map((r) => [r.row_type, r.order_id, r.refund_id]),
+    [
+      ["order", "ORD-a", ""],
+      ["refund", "ORD-a", "a1"],
+      ["refund", "ORD-a", "a2"],
+      ["order", "ORD-b", ""],
+      ["refund", "ORD-b", "b1"],
+      ["refund", "ORD-b", "b2"],
+      ["order", "ORD-c", ""],
+    ],
+  );
+  for (const r of records) {
+    if (r.row_type === "order") {
+      assert.deepEqual([r.refund_id, r.refund_txid, r.refund_kas, r.refund_date_utc], ["", "", "", ""]);
+      assert.equal(r.amount_usd, "10.00");
+      assert.equal(r.refunded_kas, "10.00000000");
+      continue;
+    }
+    const source = r.order_id === "ORD-a" ? first : second;
+    assert.equal(r.session_id, source.session_id);
+    assert.equal(r.invoice_id, source.invoice_id);
+    assert.equal(r.refund_date_utc, "2026-12-30T09:05:00Z");
+    for (const column of ["amount_usd", "kas_amount", "platform_fee_kas", "net_settlement_kas", "refunded_usd", "refunded_kas"]) {
+      assert.equal(r[column], "", column);
+    }
+  }
+  assert.deepEqual(
+    records.filter((r) => r.row_type === "refund").map((r) => r.refund_kas),
+    ["0.00000000", "1.50000000", "0.00000001", "1234567890123.45678901"],
+  );
+});
+
+test("dashboard refund CSV neutralizes formulas and quotes special characters", () => {
+  const values = ["=SUM(A1:A2)", "+1", "-1", "@cmd", "\tcmd", "\rcmd", 'a,b"c\nd'];
+  for (const value of values) {
+    const order = {
+      session_id: VALID_SESSION_ID,
+      order_id: value,
+      invoice_id: value,
+      reconciliation_status: "reconciled",
+      refunds: [{
+        refund_id: value,
+        status: "completed",
+        asset: "KAS",
+        refund_sompi: 100,
+        tx_hash: value,
+        completed_at: "2026-12-30T09:05:00Z",
+      }],
+    };
+    const text = toCsv(PAY_ORDER_REFUND_EXPORT_COLUMNS, payOrderExportRowsWithRefunds([order]));
+    const [headers, , refundCells] = parseCsv(text);
+    const record = Object.fromEntries(headers.map((h, i) => [h, refundCells[i]]));
+    const special = value.startsWith("a,");
+    const expected = special ? value : "'" + value;
+    for (const column of ["order_id", "invoice_id", "refund_id", "refund_txid", "kas_tx_id"]) {
+      assert.equal(record[column], expected, column + " " + JSON.stringify(value));
+    }
+    if (special) assert.ok(text.includes('"a,b""c\nd"'));
+    if (value.startsWith("\r")) assert.ok(text.includes("\"'\rcmd\""));
+  }
+});

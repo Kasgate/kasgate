@@ -407,7 +407,11 @@ export function normalizeBuyerTaxReceipt(raw: unknown, gatewayBase: string = GAT
 
   const network = asNonEmptyString(rec.network) ?? KASPA_NETWORK;
   const amountUsd = asNonEmptyString(rec.amount_usd);
-  const merchantName = asNonEmptyString(rec.merchant_name) ?? asNonEmptyString(rec.merchant_display_name) ?? "KasGate Merchant";
+  const merchantName =
+    asNonEmptyString(rec.merchant_name) ??
+    asNonEmptyString(rec.merchant_display_name) ??
+    asNonEmptyString(rec.display_name) ??
+    "KasGate Merchant";
   const settlementAsset = (asNonEmptyString(rec.settlement_asset) ?? "KAS").toUpperCase();
   const settlementChain = asNonEmptyString(rec.settlement_chain);
 
@@ -533,6 +537,7 @@ export function fromPaySession(
       asNonEmptyString(link?.merchant_display_name) ??
       asNonEmptyString(rec.merchant_name) ??
       asNonEmptyString(rec.merchant_display_name) ??
+      asNonEmptyString(rec.display_name) ??
       "KasGate Merchant",
     created_at: asNonEmptyString(rec.created_at),
     settled_at: asNonEmptyString(rec.settled_at) ?? asNonEmptyString(rec.confirmed_at),
@@ -597,6 +602,7 @@ export function fromPayOrder(
       asNonEmptyString(merchantName) ??
       asNonEmptyString((order as Record<string, unknown>).merchant_name) ??
       asNonEmptyString((order as Record<string, unknown>).merchant_display_name) ??
+      asNonEmptyString((order as Record<string, unknown>).display_name) ??
       "KasGate Merchant",
     created_at: asNonEmptyString(order.created_at),
     settled_at: asNonEmptyString(order.settled_at),
