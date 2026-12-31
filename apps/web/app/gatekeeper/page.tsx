@@ -9,7 +9,7 @@ import { GATEWAY_PUBLIC_URL, IS_TESTNET } from "@/lib/config";
 import { JsonLd } from "@/components/json-ld";
 import { pageMetadata, softwareApplicationJsonLd } from "@/lib/seo";
 
-export const metadata: Metadata = pageMetadata({ title: IS_TESTNET ? "GateKeeper (Testnet)" : "GateKeeper (Mainnet Beta)",
+export const metadata: Metadata = pageMetadata({ title: IS_TESTNET ? "GateKeeper (Testnet)" : "GateKeeper (Mainnet)",
   description: IS_TESTNET
     ? "GateKeeper on Kaspa testnet-10: HTTP 402 Payment Required pay-per-call APIs, paid Kaspa L1 data, smart routing, and a 24/7 public canary."
     : "GateKeeper on Kaspa mainnet: HTTP 402 Payment Required pay-per-call APIs, paid Kaspa L1 data, smart routing, and a 24/7 public canary.", path: "/gatekeeper" });
@@ -158,7 +158,7 @@ async with KasGateClient(PRIVATE_KEY_HEX) as client:
             </span>
           ) : (
             <span className="badge border-kas-800 bg-kas-900/30 font-mono text-kas-300">
-              Mainnet Beta
+              Mainnet
             </span>
           )}
           <span className="badge border-kas-800 bg-kas-500/10 font-mono text-kas-300">

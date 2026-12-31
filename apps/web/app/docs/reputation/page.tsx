@@ -5,7 +5,7 @@ import Link from "next/link";
 import { CodeBlock } from "@/components/code-block";
 import { pageMetadata } from "@/lib/seo";
 
-export const metadata: Metadata = pageMetadata({ title: IS_TESTNET ? "Seller reputation (Testnet)" : "Seller reputation (Mainnet Beta)",
+export const metadata: Metadata = pageMetadata({ title: IS_TESTNET ? "Seller reputation (Testnet)" : "Seller reputation (Mainnet)",
   description: IS_TESTNET
     ? "How a KasGate seller's reputation score is earned, and how buyers filter endpoints by it. Kaspa testnet-10."
     : "How a KasGate seller's reputation score is earned, and how buyers filter endpoints by it. Kaspa mainnet.", path: "/docs/reputation" });
@@ -22,7 +22,7 @@ export default function ReputationDocsPage() {
         {IS_TESTNET ? (
           <span className="badge border-amber-800 bg-amber-950/50 font-mono text-amber-300">Testnet</span>
         ) : (
-          <span className="badge border-kas-800 bg-kas-900/30 font-mono text-kas-300">Mainnet Beta</span>
+          <span className="badge border-kas-800 bg-kas-900/30 font-mono text-kas-300">Mainnet</span>
         )}
       </div>
       <p className="mt-4 text-zinc-400">

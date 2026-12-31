@@ -16,7 +16,7 @@ import {
 import { IS_TESTNET } from "@/lib/config";
 import { CopyButton } from "./copy-button";
 
-/** Beta caps notice ($250 per checkout, $2,500 per merchant per day, $10,000 global per day by default). */
+/** Stablecoin limits notice ($250 per checkout, $2,500 per merchant per day, $10,000 global per day by default). */
 export function BetaCapsNotice({ caps = BETA_CAPS, className = "" }: { caps?: BetaCaps; className?: string }) {
   return (
     <p className={"rounded-lg border border-amber-700/60 bg-amber-950/40 px-3 py-2 text-xs font-medium text-amber-200 " + className} data-beta-caps="">

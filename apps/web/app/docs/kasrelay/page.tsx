@@ -3,7 +3,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { pageMetadata } from "@/lib/seo";
 
-export const metadata: Metadata = pageMetadata({ title: IS_TESTNET ? "Selling Kaspa node access (Testnet)" : "Selling Kaspa node access (Mainnet Beta)",
+export const metadata: Metadata = pageMetadata({ title: IS_TESTNET ? "Selling Kaspa node access (Testnet)" : "Selling Kaspa node access (Mainnet)",
   description: IS_TESTNET
     ? "List your Kaspa node as a paid KasGate endpoint and show its health to buyers. Kaspa testnet-10."
     : "List your Kaspa node as a paid KasGate endpoint and show its health to buyers. Kaspa mainnet.", path: "/docs/kasrelay" });
@@ -16,7 +16,7 @@ export default function KasrelayDocsPage() {
         {IS_TESTNET ? (
           <span className="badge border-amber-800 bg-amber-950/50 font-mono text-amber-300">Testnet</span>
         ) : (
-          <span className="badge border-kas-800 bg-kas-900/30 font-mono text-kas-300">Mainnet Beta</span>
+          <span className="badge border-kas-800 bg-kas-900/30 font-mono text-kas-300">Mainnet</span>
         )}
       </div>
       <p className="mt-4 text-zinc-400">

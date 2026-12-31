@@ -16,7 +16,7 @@ import { opsError, proxyPayOpsJson, readOpsBody, type PayOpsRequest } from "./pa
  * The gateway's quote / settlement / payment / sync routes are merchant-authenticated, so these Next.js routes forward
  * the signed-in merchant's httpOnly session (never a key from the browser) and are same-origin only (no CORS; POSTs
  * pass the Origin check in requireSession). Only GET /config is public: it carries no merchant data (rails, fee
- * parameters and Beta caps) and answers CORS "*" so auto.js on merchant sites can show the caps.
+ * parameters and stablecoin limits) and answers CORS "*" so auto.js on merchant sites can show the caps.
  *
  * Every upstream call goes through payOpsFetch: no-store, redirects refused, 15 s timeout, streaming 2 MiB byte cap,
  * whitelisted request fields only, and 2xx bodies are re-validated (the 2-output invariants) before they reach the

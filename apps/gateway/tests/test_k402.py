@@ -249,11 +249,11 @@ def make_offer(price: int = PRICE_SOMPI, tag: int = 0, pay_to: str = MERCHANT_AD
 
 def test_offer_quotes_merchant_share_and_exact_treasury_fee() -> None:
     offer = make_offer()
-    split = compute_fee_split(PRICE_SOMPI)
+    split = compute_fee_split(PRICE_SOMPI, fee_bps=100)
     wire = offer.model_dump(mode="json")
     assert wire["scheme"] == "kaspa-utxo"
     assert wire["network"] == "testnet-10"  # k402 wire name, not the kaspa: CAIP form
-    assert wire["amount_sompi"] == str(split.merchant_sompi) == "1970000000"
+    assert wire["amount_sompi"] == str(split.merchant_sompi) == "1980000000"
     assert wire["pay_to"] == MERCHANT_ADDRESS
     assert wire["facilitator_fee"] == {"sompi": str(split.fee_sompi), "to": TREASURY, "by": "kasgate"}
     assert wire["expires"] == int(EXPIRES.timestamp())
@@ -265,11 +265,11 @@ def test_offer_quotes_merchant_share_and_exact_treasury_fee() -> None:
     [
         (60_000_000, 20_000_000),  # minimum price: 0.2 KAS floor, 0.4 KAS merchant
         (1_333_333_333, 20_000_000),  # still on the floor
-        (1_333_333_400, 20_000_001),  # 1.5 % (ceil) takes over above ~13.33 KAS
-        (10_000_000_000, 150_000_000),
+        (2_000_000_001, 20_000_001),  # 1.0 % (ceil) takes over above 20 KAS
+        (10_000_000_000, 100_000_000),
     ],
 )
-def test_offer_fee_is_max_of_one_and_a_half_percent_and_the_floor(price: int, fee: int) -> None:
+def test_offer_fee_is_max_of_one_percent_and_the_floor(price: int, fee: int) -> None:
     offer = make_offer(price)
     assert offer.fee_sompi == fee
     assert offer.merchant_sompi == price - fee
@@ -279,7 +279,7 @@ def test_offer_fee_is_max_of_one_and_a_half_percent_and_the_floor(price: int, fe
 def test_offer_tag_moves_the_total_and_keeps_the_split_exact() -> None:
     for tag in (1, 777_777, K402_TAG_SPACE - 1):
         offer = make_offer(PRICE_SOMPI, tag)
-        split = compute_fee_split(PRICE_SOMPI + tag)
+        split = compute_fee_split(PRICE_SOMPI + tag, fee_bps=100)
         assert offer.total_sompi == PRICE_SOMPI + tag
         assert (offer.merchant_sompi, offer.fee_sompi) == (split.merchant_sompi, split.fee_sompi)
     with pytest.raises(ValueError, match="tag space"):
@@ -565,7 +565,7 @@ async def test_402_carries_a_stored_k402_offer_next_to_the_v1_terms(
     assert offer.pay_to == required.payTo == MERCHANT_ADDRESS
     assert offer.facilitator_fee.to == required.platformFee.feeTo == TREASURY
     assert 0 <= offer.total_sompi - PRICE_SOMPI < K402_TAG_SPACE
-    assert offer.fee_sompi == compute_fee_split(offer.total_sompi).fee_sompi
+    assert offer.fee_sompi == compute_fee_split(offer.total_sompi, fee_bps=100).fee_sompi
     assert offer.description == "Weather API"
     assert 0 < await redis.ttl(k402_offer_key(offer.payment_id)) <= 120
     assert offer.expires == int(required.expiresAt.timestamp())

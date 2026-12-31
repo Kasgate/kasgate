@@ -1,4 +1,4 @@
-/** localStorage key that remembers the testnet beta banner was dismissed. A UI preference, not a secret. */
+/** localStorage key that remembers the testnet notice banner was dismissed. A UI preference, not a secret. */
 export const BETA_BANNER_STORAGE_KEY = "kasgate.testnetBetaBanner.dismissed";
 /** Attribute set on <html> before first paint once the banner was dismissed; CSS hides the banner while it is present. */
 export const BETA_BANNER_ATTRIBUTE = "data-beta-banner-dismissed";

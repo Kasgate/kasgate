@@ -2,7 +2,7 @@ import { STABLECOIN_CONFIG_CORS, stablecoinConfig } from "@/lib/server/pay-stabl
 
 export const dynamic = "force-dynamic";
 
-/** GET /api/pay/stablecoin/config -> gateway GET /v1/pay/stablecoin/config (public: rails, fee parameters, Beta caps). */
+/** GET /api/pay/stablecoin/config -> gateway GET /v1/pay/stablecoin/config (public: rails, fee parameters, stablecoin limits). */
 export function GET(): Promise<Response> {
   return stablecoinConfig();
 }

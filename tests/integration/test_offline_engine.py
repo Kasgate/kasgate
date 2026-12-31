@@ -329,7 +329,9 @@ def test_below_minimum_price_cannot_even_be_challenged() -> None:
             make_required(price)
 
 
-@pytest.mark.parametrize("price", CROSSOVER)
+@pytest.mark.parametrize(
+    "price", (MIN_PRICE, 1_999_999_999, 2_000_000_000, 2_000_000_001, 2_000_000_002)
+)
 def test_exact_outputs_are_accepted_at_every_boundary_price(engine, price) -> None:
     required = make_required(price)
     assert verdict(engine, required, forge_tx(exact(required))) == "accepted"
@@ -346,7 +348,7 @@ def test_exact_outputs_are_accepted_at_every_boundary_price(engine, price) -> No
         required,
     )
     assert verified.total_sompi == price
-    assert verified.fee_sompi == max(-(-price * 150 // 10_000), FLOOR)
+    assert verified.fee_sompi == max(-(-price * 100 // 10_000), FLOOR)
 
 
 @pytest.mark.parametrize("price", CROSSOVER)

@@ -151,8 +151,8 @@ test("2-output breakdown: X + F = total, fee rule and KAS / sompi formatting", (
   assert.equal(toSompi("01"), null);
 });
 
-test("Beta caps: $250 per checkout, $2,500 per merchant per day, $10,000 global per day", () => {
-  assert.equal(betaCapsNotice(), "Beta caps: $250 per checkout, $2,500 per merchant per day, $10,000 global per day.");
+test("Stablecoin limits: $250 per checkout, $2,500 per merchant per day, $10,000 global per day", () => {
+  assert.equal(betaCapsNotice(), "Stablecoin limits: $250 per checkout, $2,500 per merchant per day, $10,000 global per day.");
   assert.deepEqual(BETA_CAPS, { checkoutUsd: "250", merchantDailyUsd: "2500", globalDailyUsd: "10000" });
   assert.equal(checkoutCapError("250"), null);
   assert.equal(checkoutCapError("250.000001") !== null, true);
@@ -235,7 +235,7 @@ test("3-hash view + provider order id: buyer txid, order id, provider deposit (p
   assert.equal(rows[3].short, "Pending");
   assert.equal(rows[3].chain, "USDC on Base");
   assert.equal(settlementHashes({ rail: "tron:usdt", buyer_kas_txid: null, swap_order_id: "x", swap_tx_hash: null, merchant_stablecoin_tx_hash: null })[3].chain, "USDT on TRC20");
-  assert.match(stablecoinErrorText("swap_cap_exceeded", "x"), /Beta cap/);
+  assert.match(stablecoinErrorText("swap_cap_exceeded", "x"), /stablecoin limit/);
   assert.equal(stablecoinErrorText("__proto__", "fallback"), "fallback");
 });
 
@@ -627,7 +627,7 @@ test("auto.js: sandbox (demo session, no merchant session) falls back to a MockS
   api.close();
 });
 
-test("auto.js: stablecoin rails respect the $250 Beta cap and a missing payout address", async () => {
+test("auto.js: stablecoin rails respect the $250 stablecoin limit and a missing payout address", async () => {
   const { api, body } = loadAutoJs((path) => (path === "/api/pay/config" ? [200, PAY_CONFIG] : path === "/api/pay/stablecoin/config" ? [200, CONFIG] : [404, {}]));
   api.openCheckout({ amount: "250.01", item: "Big" });
   await sleep(20);
@@ -722,11 +722,11 @@ test("M1: an endpoint is connected when data-stablecoin-endpoint is set, when th
 
 test("L2: auto.js and the library read both error shapes and never show a raw machine code", () => {
   const { api } = loadAutoJs(() => [404, {}]);
-  const proxy = { error: "above the $250 Beta per-checkout cap", code: "swap_cap_exceeded" };
-  const gateway = { error: "swap_cap_exceeded", message: "above the $250 Beta per-checkout cap" };
+  const proxy = { error: "above the $250 stablecoin per-checkout limit", code: "swap_cap_exceeded" };
+  const gateway = { error: "swap_cap_exceeded", message: "above the $250 stablecoin per-checkout limit" };
   for (const body of [proxy, gateway]) {
-    assert.match(api.stablecoinErrorText(body), /exceed a Beta cap/);
-    assert.match(stablecoinErrorMessage(body, 422), /exceed a Beta cap/);
+    assert.match(api.stablecoinErrorText(body), /exceed a stablecoin limit/);
+    assert.match(stablecoinErrorMessage(body, 422), /exceed a stablecoin limit/);
     assert.equal(normalizeStablecoinError(body).code, "swap_cap_exceeded");
   }
   // unknown code: the human message wins; with no message there is a generic line, never the code
@@ -745,7 +745,7 @@ test("L2: a gateway-shaped 401/404 from the merchant proxy still falls back to t
     if (path === "/api/pay/sessions") return [201, paySession(reqBody, false)];
     if (path.startsWith("/api/pay/sessions/")) return [200, paySession({ merchant_id: "demo-store", item_name: "Hoodie", amount_usd: "49.99" }, false)];
     if (path === "/api/pay/stablecoin/config") return [200, CONFIG];
-    if (path === "/api/pay/stablecoin/quote") return [422, { error: "swap_cap_exceeded", message: "above the $250 Beta per-checkout cap" }];
+    if (path === "/api/pay/stablecoin/quote") return [422, { error: "swap_cap_exceeded", message: "above the $250 stablecoin per-checkout limit" }];
     return [404, {}];
   }, { "data-usdc-base-address": EVM });
   api.openCheckout({ amount: "49.99", item: "Hoodie" });
@@ -757,7 +757,7 @@ test("L2: a gateway-shaped 401/404 from the merchant proxy still falls back to t
   byAttr(root, "data-kasgate-stable-quote").click();
   await sleep(30);
   const msg = byAttr(root, "data-kasgate-stable-msg").textContent;
-  assert.match(msg, /exceed a Beta cap/);
+  assert.match(msg, /exceed a stablecoin limit/);
   assert.ok(!/swap_cap_exceeded/.test(msg));
   assert.ok(calls.some((c) => c.path === "/api/pay/stablecoin/quote"));
   api.close();

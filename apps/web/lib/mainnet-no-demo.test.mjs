@@ -75,7 +75,7 @@ test("mainnet build drops the testnet guide links from header, mobile menu and f
   assert.ok(nav.includes("export const DEVELOPERS_NAV: readonly NavLink[] = forNetwork(DEVELOPERS_NAV_ALL);"));
   assert.match(src("app/beta/page.tsx"), /if \(!IS_TESTNET\) redirect\("\/quickstart"\)/);
   assert.match(src("app/layout.tsx"), /\{IS_TESTNET \? <BetaBanner \/> : null\}/);
-  assert.ok(src("components/site-chrome.tsx").includes('IS_TESTNET ? "testnet beta · Kaspa testnet-10" : "Live on Kaspa mainnet"'));
+  assert.ok(src("components/site-chrome.tsx").includes('IS_TESTNET ? "Kaspa testnet-10" : "Live on Kaspa mainnet"'));
 });
 
 test("networkSample rewrites docs samples for mainnet and leaves testnet-10 samples unchanged", () => {
