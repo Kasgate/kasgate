@@ -53,6 +53,7 @@ from app.schemas import (
     HEADER_TRIAL_OFFER,
     HEADER_TRIAL_RECEIPT,
     HEADER_TRIAL_REMAINING,
+    HEADER_X_PAYMENT,
     NONCE_RE,
     PAYOUT_LINK_PURPOSE,
     REGISTER_PURPOSE,
@@ -94,6 +95,7 @@ PAYMENT_HEADERS: frozenset[str] = frozenset(
     {
         HEADER_PAYMENT_REQUIRED.lower(),
         HEADER_PAYMENT_SIGNATURE.lower(),
+        HEADER_X_PAYMENT.lower(),
         HEADER_PAYMENT_RESPONSE.lower(),
         HEADER_K402_PAYMENT.lower(),
         HEADER_PREPAID_DEBIT.lower(),
