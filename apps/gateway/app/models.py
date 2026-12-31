@@ -1378,6 +1378,7 @@ class PayRefund(TimestampMixin, Base):
     settlement_mode: Mapped[str | None] = mapped_column(String(16), nullable=True)
     refund_receipt: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    refund_kas_usd_rate: Mapped[Decimal | None] = mapped_column(Numeric(20, 8), nullable=True)
 
     __table_args__ = (
         Index("ix_pay_refunds_refund_id", "refund_id", unique=True),

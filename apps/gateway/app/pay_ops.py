@@ -32,7 +32,7 @@ import secrets
 import uuid
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from typing import Annotated, Any, Final, Literal
 
 from fastapi import APIRouter, Depends, Query, Request
@@ -45,7 +45,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.bip340 import public_key_from_secret, sign_schnorr, tagged_hash
 from app.config import get_settings
-from app.deps import get_redis, get_sessionmaker
+from app.deps import get_oracle, get_redis, get_sessionmaker
 from app.models import (
     PAY_REFUND_AWAITING_PAYOUT,
     PAY_REFUND_COMPLETED,
@@ -65,6 +65,7 @@ from app.pay_checkout import (
     _int_field,
     _parse_body,
     _persist_txid,
+    _rate,
     _reason_failure,
     _release_txid,
     _require_testnet,
@@ -105,6 +106,7 @@ REFUND_MEMO_PREFIX: Final = "kasgate:v1:pay-refund:"
 REFUND_LOCK_PREFIX: Final = "kasgate:pay:refund:lock:"
 REFUND_LOCK_TTL_SECONDS: Final = 120
 REFUND_VERIFY_TIMEOUT_SECONDS: float = 30.0
+REFUND_RATE_TIMEOUT_SECONDS: float = 10.0
 LIST_LIMIT_MAX: Final = 200
 EXPORT_ROW_LIMIT: int = 10_000
 STABLECOIN_DEFAULT_CHAIN: Final = {"USDC": "base", "USDT": "bnb"}
@@ -161,6 +163,9 @@ CSV_COLUMNS: Final = (
     # Refund amount in the asset that was refunded (appended; earlier columns are unchanged).
     "refund_asset",
     "refund_asset_amount",
+    # Rate and value captured when the refund completed (appended; earlier columns are unchanged).
+    "refund_kas_usd_rate",
+    "refund_usd_value",
 )
 EXPORT_ASSETS: Final = ("ALL", "KAS", "USDC", "USDT")
 _DATE_ONLY_RE: Final = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
@@ -243,6 +248,48 @@ def _usd(value: Decimal) -> str:
     return usd_str(Decimal(value))
 
 
+def refund_day_fields(refund: PayRefund) -> dict[str, str | None]:
+    """Completion rate and USD value; never substitute the original checkout rate for a missing one."""
+    rate = refund.refund_kas_usd_rate
+    if refund.status != PAY_REFUND_COMPLETED or rate is None:
+        return {"refund_kas_usd_rate": None, "refund_usd_value": None}
+    with localcontext() as context:
+        context.prec = 80
+        rate = Decimal(rate)
+        if refund.asset == "KAS":
+            value = usd_of_sompi(refund.refund_sompi, rate)
+        elif refund.asset in ("USDC", "USDT"):
+            # Stablecoin refunds are valued one to one with USD.
+            value = Decimal(refund.refund_usd)
+        else:
+            raise ValueError("unsupported refund asset")
+        return {"refund_kas_usd_rate": format(rate, ".8f"), "refund_usd_value": _usd(value)}
+
+
+async def _refund_completion_rate(request: Request, refund_id: str) -> Decimal | None:
+    try:
+        override = request.app.dependency_overrides.get(get_oracle)
+        oracle = override() if override is not None else get_oracle(request)
+        if inspect.isawaitable(oracle):
+            oracle = await oracle
+        rate, source = await asyncio.wait_for(_rate(oracle, allow_fallback=False), timeout=REFUND_RATE_TIMEOUT_SECONDS)
+        if source != "oracle":
+            raise ValueError("checkout did not return an oracle rate")
+        with localcontext() as context:
+            context.prec = 80
+            stored = rate.quantize(Decimal("0.00000001"))
+            if stored <= 0 or stored >= Decimal("1000000000000"):
+                raise ValueError("oracle rate is outside the storage range")
+        return stored
+    except Exception as exc:
+        logger.warning(
+            "KAS/USD rate unavailable for refund %s; completing without a rate (%s)",
+            refund_id,
+            type(exc).__name__,
+        )
+        return None
+
+
 def refund_payload(refund: PayRefund, order: PayOrder) -> dict[str, Any]:
     return {
         "refund_id": refund.refund_id,
@@ -265,6 +312,7 @@ def refund_payload(refund: PayRefund, order: PayOrder) -> dict[str, Any]:
         "refund_receipt": refund.refund_receipt,
         "created_at": _iso(refund.created_at),
         "completed_at": _iso(refund.completed_at),
+        **refund_day_fields(refund),
     }
 
 
@@ -1179,6 +1227,7 @@ async def confirm_refund(
                 await _verify_stablecoin_refund_payout(request, redis, claim, refund)
             else:
                 await _verify_refund_payout(redis, claim, refund, verifier, engine, network)
+        completion_rate = await _refund_completion_rate(request, refund.refund_id)
         completed_at = datetime.now(UTC)
         try:
             async with maker() as db:
@@ -1191,6 +1240,7 @@ async def confirm_refund(
                 refund.refund_receipt = await _refund_receipt(order, refund, completed_at, network)
                 refund.status = PAY_REFUND_COMPLETED
                 refund.completed_at = completed_at
+                refund.refund_kas_usd_rate = completion_rate
                 order.refund_count += 1
                 order.refunded_sompi += refund.refund_sompi
                 order.refunded_usd = Decimal(order.refunded_usd) + Decimal(refund.refund_usd)
@@ -1385,6 +1435,8 @@ def csv_row(order: PayOrder, refunds: Sequence[PayRefund], settlement: Stablecoi
         None,
         None,
         None,
+        None,
+        None,
     ]
     return [csv_safe(value) for value in values]
 
@@ -1414,6 +1466,7 @@ def csv_refund_row(order: PayOrder, refund: PayRefund) -> list[str]:
         "refund_date_utc": completed,
         "refund_asset": refund.asset,
         "refund_asset_amount": _csv_refund_asset_amount(refund),
+        **refund_day_fields(refund),
     }
     return [csv_safe(values.get(column)) for column in CSV_COLUMNS]
 
