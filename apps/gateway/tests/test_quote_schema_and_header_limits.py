@@ -7,6 +7,7 @@ from typing import Any
 import httpx
 import pytest
 import yaml
+from kaspa import PrivateKey
 from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -144,6 +145,18 @@ async def test_worst_case_payment_required_header_stays_under_8_kib(
         )
         await session.commit()
 
+    weather = await seed_endpoint(
+        sessionmaker,
+        slug="weather",
+        methods=["GET", "POST"],
+        address=PrivateKey("07" * 32).to_address("testnet").to_string(),
+    )
+    async with sessionmaker() as session:
+        await session.execute(
+            update(Endpoint).where(Endpoint.id == weather.endpoint_id).values(name=name, description=description)
+        )
+        await session.commit()
+
     # The merchant listing has no stored schema; supply the largest allowed built in input schema.
     original = listing_input_schema(largest_input)
 
@@ -152,7 +165,7 @@ async def test_worst_case_payment_required_header_stays_under_8_kib(
 
     monkeypatch.setattr("app.bazaar.listing_input_schema", supplied)
     measured: list[int] = []
-    for item in (slug, largest_input, "domain-security"):
+    for item in (slug, largest_input, "domain-security", "weather"):
         for method in ("GET", "POST"):
             response = await client.request(method, f"/p/{item}")
             data = _decode(response)
