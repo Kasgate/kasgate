@@ -71,7 +71,7 @@ async function opsFetch<T>(path: string, init: { method?: string; body?: unknown
       cache: "no-store",
     });
   } catch {
-    throw new OpsError("Network error — check your connection and try again.", 0);
+    throw new OpsError("Network error. Check your connection and try again.", 0);
   }
   const text = await response.text();
   if (!response.ok) {
@@ -115,7 +115,7 @@ function StatusTrack({ status }: { status: string }) {
 }
 
 function Hash({ value, label }: { value: string | null | undefined; label: string }) {
-  if (!value) return <span className="text-zinc-600">—</span>;
+  if (!value) return <span className="text-zinc-500">None</span>;
   return (
     <span className="inline-flex max-w-full items-center gap-1 font-mono text-xs text-zinc-300" title={value}>
       <span className="truncate">{shortHash(value, 6, 6)}</span>
@@ -722,7 +722,7 @@ export function PayOpsPanel({
                 return [
                   <tr key={order.session_id} className="border-b border-zinc-900 align-top" data-testid="pay-order-row" data-session={order.session_id}>
                     <td className="px-3 py-3">
-                      <p className="font-mono text-xs text-zinc-100">{order.order_id ?? "—"}</p>
+                      <p className="font-mono text-xs text-zinc-100">{order.order_id ?? "None"}</p>
                       <p className="font-mono text-[11px] text-zinc-500">{order.invoice_id ?? "no invoice"}</p>
                       <p className="text-[11px] text-zinc-600">{formatDateTime(order.created_at ?? null)}</p>
                     </td>

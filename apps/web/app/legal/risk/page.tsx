@@ -42,7 +42,7 @@ export default function RiskPage() {
           title: "Onchain transactions are final",
           body: (
             <p>
-              A Kaspa transaction cannot be cancelled, reversed or charged back once it is broadcast. Always check the amount and address in the pre-sign preview before you
+              A Kaspa transaction cannot be cancelled, reversed or charged back once it is broadcast. Always check the amount and address in the transaction preview before you
               sign. Refunds, if any, are made by the merchant under the merchant&apos;s own policy.
             </p>
           ),

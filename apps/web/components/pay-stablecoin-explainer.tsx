@@ -7,8 +7,8 @@ import { HOLD_PROVIDER_STATUSES, LIFECYCLE_STEPS, twoOutputBreakdown } from "@/l
 /** The auto.js button as it renders on a light page (black button) and on a dark page (white button). */
 export function PayButtonPreview() {
   const tiles = [
-    { name: "Light page", surface: "bg-white", button: "bg-black text-white border-white/20", caption: "text-zinc-600" },
-    { name: "Dark page", surface: "bg-zinc-950 border border-zinc-800", button: "bg-white text-black border-black/10", caption: "text-zinc-400" },
+    { name: "Filled button", surface: "bg-white", button: "bg-black text-white border-white/20", caption: "text-zinc-600" },
+    { name: "Light button", surface: "bg-zinc-950 border border-zinc-800", button: "bg-white text-black border-black/10", caption: "text-zinc-400" },
   ];
   return (
     <div className="grid min-w-0 gap-3 sm:grid-cols-2" data-pay-button-preview="">

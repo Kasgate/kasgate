@@ -16,6 +16,19 @@
   --kg-accent: #126c55;
   --kg-accent-hover: #0d5644;
   --kg-accent-soft: #e2f1e6;
+  --kg-code-bg: #f3f5ed;
+  --kg-code-header: #eaf0e3;
+  --kg-code-ink: #183b32;
+  --kg-warning-bg: #fff6e0;
+  --kg-warning-ink: #824f0c;
+  --kg-warning-border: #e5c88e;
+  --kg-danger-bg: #fef2f2;
+  --kg-danger-ink: #b91c1c;
+  --kg-danger-border: #f3b8b8;
+  --kg-info-ink: #1d4ed8;
+  --kg-special-bg: #f3edfc;
+  --kg-special-ink: #5b21b6;
+  --kg-special-border: #d8c8ef;
 }
 
 html {
@@ -691,6 +704,180 @@ html[data-beta-banner-dismissed] .beta-banner {
     rgba(250, 247, 240, 0.25) 74%,
     transparent 92%
   );
+}
+
+
+/* Light theme contrast follow up. Checkout surfaces and the home phone mockup are excluded. */
+
+body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) main :is([class*="bg-[#17302a]"], [class*="bg-[#29483d]"], [class*="bg-[#131d1e]"]):not([data-testid="pay-link-checkout"]):not([data-testid="pay-link-checkout"] *):not([data-testid="pos-root"]):not([data-testid="pos-root"] *):not([data-checkout-preview-modal]):not([data-checkout-preview-modal] *):not([data-kasgate-pay-sheet]):not([data-kasgate-pay-sheet] *):not(.retail-phone):not(.retail-phone *):not(.blockdag-bg):not(.blockdag-bg *) {
+  background-color: var(--kg-surface-tint);
+  border-color: var(--kg-border-strong);
+}
+
+body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) main :is([class*="bg-[#10191a]"]):not([data-testid="pay-link-checkout"]):not([data-testid="pay-link-checkout"] *):not([data-testid="pos-root"]):not([data-testid="pos-root"] *):not([data-checkout-preview-modal]):not([data-checkout-preview-modal] *):not([data-kasgate-pay-sheet]):not([data-kasgate-pay-sheet] *):not(.retail-phone):not(.retail-phone *):not(.blockdag-bg):not(.blockdag-bg *) {
+  background-color: var(--kg-surface);
+  border-color: var(--kg-border);
+}
+
+body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) main :is([data-testid="guided-store-setup-cta"]):not([data-testid="pay-link-checkout"]):not([data-testid="pay-link-checkout"] *):not([data-testid="pos-root"]):not([data-testid="pos-root"] *):not([data-checkout-preview-modal]):not([data-checkout-preview-modal] *):not([data-kasgate-pay-sheet]):not([data-kasgate-pay-sheet] *):not(.retail-phone):not(.retail-phone *):not(.blockdag-bg):not(.blockdag-bg *) {
+  background-color: var(--kg-surface);
+  background-image: linear-gradient(135deg, var(--kg-surface-tint), var(--kg-surface) 65%);
+  border-color: var(--kg-border-strong);
+  color: var(--kg-ink);
+}
+
+body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) main :is([class*="bg-[radial-gradient(ellipse_at_center,transparent_55%"]):not([data-testid="pay-link-checkout"]):not([data-testid="pay-link-checkout"] *):not([data-testid="pos-root"]):not([data-testid="pos-root"] *):not([data-checkout-preview-modal]):not([data-checkout-preview-modal] *):not([data-kasgate-pay-sheet]):not([data-kasgate-pay-sheet] *):not(.retail-phone):not(.retail-phone *):not(.blockdag-bg):not(.blockdag-bg *) {
+  background-image: radial-gradient(ellipse at center, transparent 55%, rgba(250, 247, 240, 0.55) 100%);
+}
+
+body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) main :is([class*="from-[#0b1112]"]):not([data-testid="pay-link-checkout"]):not([data-testid="pay-link-checkout"] *):not([data-testid="pos-root"]):not([data-testid="pos-root"] *):not([data-checkout-preview-modal]):not([data-checkout-preview-modal] *):not([data-kasgate-pay-sheet]):not([data-kasgate-pay-sheet] *):not(.retail-phone):not(.retail-phone *):not(.blockdag-bg):not(.blockdag-bg *) {
+  --tw-gradient-from: var(--kg-bg);
+  --tw-gradient-to: rgba(250, 247, 240, 0);
+  --tw-gradient-stops: var(--tw-gradient-from), var(--tw-gradient-to);
+}
+
+body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) main :is(figure [class*="shadow-[0_24px_60px_-24px_rgba(0,0,0,0.8)]"]):not([data-testid="pay-link-checkout"]):not([data-testid="pay-link-checkout"] *):not([data-testid="pos-root"]):not([data-testid="pos-root"] *):not([data-checkout-preview-modal]):not([data-checkout-preview-modal] *):not([data-kasgate-pay-sheet]):not([data-kasgate-pay-sheet] *):not(.retail-phone):not(.retail-phone *):not(.blockdag-bg):not(.blockdag-bg *) {
+  box-shadow: 0 8px 26px rgba(45, 70, 53, 0.12);
+}
+
+body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) main :is([class*="bg-kas-900"], [class*="bg-teal-900"], [class*="bg-emerald-900"]):not([data-testid="pay-link-checkout"]):not([data-testid="pay-link-checkout"] *):not([data-testid="pos-root"]):not([data-testid="pos-root"] *):not([data-checkout-preview-modal]):not([data-checkout-preview-modal] *):not([data-kasgate-pay-sheet]):not([data-kasgate-pay-sheet] *):not(.retail-phone):not(.retail-phone *):not(.blockdag-bg):not(.blockdag-bg *) {
+  background-color: var(--kg-accent-soft);
+  border-color: var(--kg-border-strong);
+}
+
+body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) main :is([class*="bg-violet-950"], [class*="bg-violet-500/"]):not([data-testid="pay-link-checkout"]):not([data-testid="pay-link-checkout"] *):not([data-testid="pos-root"]):not([data-testid="pos-root"] *):not([data-checkout-preview-modal]):not([data-checkout-preview-modal] *):not([data-kasgate-pay-sheet]):not([data-kasgate-pay-sheet] *):not(.retail-phone):not(.retail-phone *):not(.blockdag-bg):not(.blockdag-bg *) {
+  background-color: var(--kg-special-bg);
+  border-color: var(--kg-special-border);
+}
+
+body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) main :is([class*="bg-orange-950"], [class*="bg-amber-900"]):not([data-testid="pay-link-checkout"]):not([data-testid="pay-link-checkout"] *):not([data-testid="pos-root"]):not([data-testid="pos-root"] *):not([data-checkout-preview-modal]):not([data-checkout-preview-modal] *):not([data-kasgate-pay-sheet]):not([data-kasgate-pay-sheet] *):not(.retail-phone):not(.retail-phone *):not(.blockdag-bg):not(.blockdag-bg *) {
+  background-color: var(--kg-warning-bg);
+  border-color: var(--kg-warning-border);
+}
+
+body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) main :is([class*="bg-red-900"]):not([data-testid="pay-link-checkout"]):not([data-testid="pay-link-checkout"] *):not([data-testid="pos-root"]):not([data-testid="pos-root"] *):not([data-checkout-preview-modal]):not([data-checkout-preview-modal] *):not([data-kasgate-pay-sheet]):not([data-kasgate-pay-sheet] *):not(.retail-phone):not(.retail-phone *):not(.blockdag-bg):not(.blockdag-bg *) {
+  background-color: var(--kg-danger-bg);
+  border-color: var(--kg-danger-border);
+}
+
+body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) main :is([class*="bg-slate-950"], [class*="bg-gray-950"], [class*="bg-neutral-950"], [class*="bg-stone-950"]):not([data-testid="pay-link-checkout"]):not([data-testid="pay-link-checkout"] *):not([data-testid="pos-root"]):not([data-testid="pos-root"] *):not([data-checkout-preview-modal]):not([data-checkout-preview-modal] *):not([data-kasgate-pay-sheet]):not([data-kasgate-pay-sheet] *):not(.retail-phone):not(.retail-phone *):not(.blockdag-bg):not(.blockdag-bg *) {
+  background-color: var(--kg-surface);
+}
+
+body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) main :is([class*="bg-slate-900"], [class*="bg-slate-800"], [class*="bg-gray-900"], [class*="bg-gray-800"], [class*="bg-neutral-900"], [class*="bg-neutral-800"], [class*="bg-stone-900"], [class*="bg-stone-800"]):not([data-testid="pay-link-checkout"]):not([data-testid="pay-link-checkout"] *):not([data-testid="pos-root"]):not([data-testid="pos-root"] *):not([data-checkout-preview-modal]):not([data-checkout-preview-modal] *):not([data-kasgate-pay-sheet]):not([data-kasgate-pay-sheet] *):not(.retail-phone):not(.retail-phone *):not(.blockdag-bg):not(.blockdag-bg *) {
+  background-color: var(--kg-surface-muted);
+}
+
+body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) main :is([class*="text-orange-100"], [class*="text-orange-200"], [class*="text-orange-300"], [class*="text-orange-400"], [class*="text-amber-100"], [class*="text-amber-200"], [class*="text-amber-300"], [class*="text-amber-400"], [class*="text-yellow-100"], [class*="text-yellow-200"], [class*="text-yellow-300"], [class*="text-yellow-400"]):not([data-testid="pay-link-checkout"]):not([data-testid="pay-link-checkout"] *):not([data-testid="pos-root"]):not([data-testid="pos-root"] *):not([data-checkout-preview-modal]):not([data-checkout-preview-modal] *):not([data-kasgate-pay-sheet]):not([data-kasgate-pay-sheet] *):not(.retail-phone):not(.retail-phone *):not(.blockdag-bg):not(.blockdag-bg *):not(.btn-primary):not(.btn-primary *) {
+  color: var(--kg-warning-ink);
+}
+
+body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) main :is([class*="text-red-100"], [class*="text-red-200"], [class*="text-red-300"], [class*="text-red-400"], [class*="text-rose-100"], [class*="text-rose-200"], [class*="text-rose-300"], [class*="text-rose-400"]):not([data-testid="pay-link-checkout"]):not([data-testid="pay-link-checkout"] *):not([data-testid="pos-root"]):not([data-testid="pos-root"] *):not([data-checkout-preview-modal]):not([data-checkout-preview-modal] *):not([data-kasgate-pay-sheet]):not([data-kasgate-pay-sheet] *):not(.retail-phone):not(.retail-phone *):not(.blockdag-bg):not(.blockdag-bg *):not(.btn-primary):not(.btn-primary *) {
+  color: var(--kg-danger-ink);
+}
+
+body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) main :is([class*="text-violet-100"], [class*="text-violet-200"], [class*="text-violet-300"], [class*="text-violet-400"], [class*="text-purple-100"], [class*="text-purple-200"], [class*="text-purple-300"], [class*="text-purple-400"], [class*="text-indigo-100"], [class*="text-indigo-200"], [class*="text-indigo-300"], [class*="text-indigo-400"], [class*="text-fuchsia-100"], [class*="text-fuchsia-200"], [class*="text-fuchsia-300"], [class*="text-fuchsia-400"], [class*="text-pink-100"], [class*="text-pink-200"], [class*="text-pink-300"], [class*="text-pink-400"]):not([data-testid="pay-link-checkout"]):not([data-testid="pay-link-checkout"] *):not([data-testid="pos-root"]):not([data-testid="pos-root"] *):not([data-checkout-preview-modal]):not([data-checkout-preview-modal] *):not([data-kasgate-pay-sheet]):not([data-kasgate-pay-sheet] *):not(.retail-phone):not(.retail-phone *):not(.blockdag-bg):not(.blockdag-bg *):not(.btn-primary):not(.btn-primary *) {
+  color: var(--kg-special-ink);
+}
+
+body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) main :is([class*="text-blue-100"], [class*="text-blue-200"], [class*="text-blue-300"], [class*="text-blue-400"], [class*="text-sky-100"], [class*="text-sky-200"], [class*="text-sky-300"], [class*="text-sky-400"], [class*="text-cyan-100"], [class*="text-cyan-200"], [class*="text-cyan-300"], [class*="text-cyan-400"]):not([data-testid="pay-link-checkout"]):not([data-testid="pay-link-checkout"] *):not([data-testid="pos-root"]):not([data-testid="pos-root"] *):not([data-checkout-preview-modal]):not([data-checkout-preview-modal] *):not([data-kasgate-pay-sheet]):not([data-kasgate-pay-sheet] *):not(.retail-phone):not(.retail-phone *):not(.blockdag-bg):not(.blockdag-bg *):not(.btn-primary):not(.btn-primary *) {
+  color: var(--kg-info-ink);
+}
+
+body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) main :is([class*="text-zinc-700"]):not([data-testid="pay-link-checkout"]):not([data-testid="pay-link-checkout"] *):not([data-testid="pos-root"]):not([data-testid="pos-root"] *):not([data-checkout-preview-modal]):not([data-checkout-preview-modal] *):not([data-kasgate-pay-sheet]):not([data-kasgate-pay-sheet] *):not(.retail-phone):not(.retail-phone *):not(.blockdag-bg):not(.blockdag-bg *):not(.btn-primary):not(.btn-primary *) {
+  color: var(--kg-ink-muted);
+}
+
+
+body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) main [data-pay-surfaces] article > div:first-child > span:first-child {
+  background: var(--kg-accent-soft);
+  border-color: var(--kg-border-strong);
+  color: var(--kg-accent);
+}
+body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) main [data-powered-by-kaspa] > span:last-child {
+  color: var(--kg-ink-body);
+}
+
+/* Sample payment buttons on the marketing page. */
+body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) main [data-pay-button-preview] > div {
+  background-color: var(--kg-surface);
+  border: 1px solid var(--kg-border);
+}
+body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) main [data-pay-button-preview] > div > [data-preview-button] {
+  background-color: var(--kg-accent);
+  border-color: var(--kg-accent);
+  color: #ffffff !important;
+}
+body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) main [data-pay-button-preview] > div:last-child > [data-preview-button] {
+  background-color: var(--kg-surface-tint);
+  border-color: var(--kg-accent);
+  color: var(--kg-ink) !important;
+}
+body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) main [data-pay-button-preview] > div > span:not([data-preview-button]) {
+  color: var(--kg-ink-muted);
+}
+
+body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) main [data-testid="guided-store-setup-cta"] .badge {
+  gap: 0.3rem;
+}
+
+/* Consistent light code blocks. */
+body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) main [data-code-block],
+body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) main [data-mcp-snippet],
+body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) main [data-mcp-config-body],
+body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) main pre.border:not([data-testid="pay-link-checkout"]):not([data-testid="pay-link-checkout"] *):not([data-testid="pos-root"]):not([data-testid="pos-root"] *):not([data-checkout-preview-modal]):not([data-checkout-preview-modal] *):not([data-kasgate-pay-sheet]):not([data-kasgate-pay-sheet] *):not(.retail-phone):not(.retail-phone *):not(.blockdag-bg):not(.blockdag-bg *) {
+  background-color: var(--kg-code-bg);
+  border-color: var(--kg-border-strong);
+  color: var(--kg-code-ink);
+  box-shadow: none;
+}
+body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) main [data-code-block] > div:first-child {
+  background-color: var(--kg-code-header);
+  border-color: var(--kg-border-strong);
+}
+body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) main [data-code-block] > div:first-child > span {
+  color: var(--kg-ink-muted);
+}
+body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) main [data-code-block] pre,
+body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) main [data-code-block] pre code,
+body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) main [data-mcp-snippet] pre,
+body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) main [data-mcp-snippet] pre code,
+body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) main [data-mcp-config-body] code {
+  color: var(--kg-code-ink);
+}
+body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) main [data-code-block] button {
+  border-color: var(--kg-border-strong) !important;
+  background-color: var(--kg-surface) !important;
+  color: var(--kg-ink) !important;
+}
+body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) main [data-code-block] button:hover {
+  background-color: var(--kg-surface-tint) !important;
+  color: var(--kg-accent-hover) !important;
+}
+
+body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) main svg line[stroke="#27272a"] { stroke: var(--kg-border-strong); }
+body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) main svg text[fill="#71717a"] { fill: var(--kg-ink-muted); }
+
+/* Keep absolutely positioned screen reader labels inside their scrolling table. */
+body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) main [data-dashboard-layout] [data-dashboard-panel],
+body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) main [data-dashboard-layout] [data-dashboard-section] {
+  min-width: 0;
+}
+body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) main [data-dashboard-layout] div:has(> table):is(.overflow-x-auto, .overflow-auto, .overflow-hidden),
+body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) main div:has(> [data-testid="pay-orders-table"]) {
+  position: relative;
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+}
+@media (max-width: 639px) {
+  body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) main #dash-pay-ops :is(form, .flex) {
+    flex-wrap: wrap;
+  }
+  body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) main #dash-pay-ops form > * {
+    min-width: 0;
+    max-width: 100%;
+  }
 }
 
 
