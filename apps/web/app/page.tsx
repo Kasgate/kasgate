@@ -2,6 +2,7 @@ import { Server, ArrowRight, BadgePercent, CalendarCheck, Globe, HandCoins, Link
 import Link from "next/link";
 import { JsonLd } from "@/components/json-ld";
 import { HomeBlockDagBackground } from "@/components/home-blockdag-background";
+import { PayoutHelpLinks } from "@/components/payout-help-links";
 import { PoweredByKaspa } from "@/components/powered-by-kaspa";
 import { RetailProductVisual } from "@/components/retail-product-visual";
 import { homeMetadata, organizationJsonLd, webSiteJsonLd } from "@/lib/seo";
@@ -29,6 +30,7 @@ export default async function LandingPage() {
         <section className="retail-hero mx-auto max-w-6xl px-4 pb-10 pt-8 text-center sm:pb-16 sm:pt-14" data-home-hero="">
           <div className="retail-hero-copy">
           <p className="text-sm font-medium text-kas-300">The Payment Layer for Humans and AI</p>
+          <p className="mt-1.5 text-sm font-medium text-zinc-300" data-customers-pay-kaspa="">Customers pay with Kaspa</p>
           <h1 className="mx-auto mt-3 max-w-4xl text-4xl font-bold tracking-tight text-zinc-50 sm:mt-6 sm:text-6xl">
             Get paid online and in your store
           </h1>
@@ -46,6 +48,10 @@ export default async function LandingPage() {
           <p className="mx-auto mt-4 max-w-md text-sm font-medium text-zinc-300" data-hero-reassurance="">
             Sign up with your email · Your money goes directly to you
           </p>
+          <p className="mx-auto mt-1.5 max-w-md text-xs text-zinc-400" data-payout-after-signup="">
+            You can add how you get paid after signup.
+          </p>
+          <PayoutHelpLinks className="mt-3 justify-center lg:justify-start" />
           <div className="mt-5 flex justify-center sm:mt-8" data-hero-powered-by="">
             <PoweredByKaspa />
           </div>

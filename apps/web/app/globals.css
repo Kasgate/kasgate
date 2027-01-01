@@ -3,15 +3,40 @@
 @tailwind utilities;
 
 :root {
-  color-scheme: dark;
+  color-scheme: light;
+  --kg-bg: #faf7f0;
+  --kg-surface: #fffdf8;
+  --kg-surface-muted: #f2f5ec;
+  --kg-surface-tint: #e6f2e8;
+  --kg-border: #dde4d7;
+  --kg-border-strong: #c7d4c6;
+  --kg-ink: #183b32;
+  --kg-ink-body: #253a34;
+  --kg-ink-muted: #4c5f57;
+  --kg-accent: #126c55;
+  --kg-accent-hover: #0d5644;
+  --kg-accent-soft: #e2f1e6;
 }
 
 html {
+  background-color: var(--kg-bg);
+}
+
+/* Keep the four buyer checkout surfaces on their original dark theme. */
+html:has([data-testid="pay-link-checkout"], [data-testid="pos-root"]) {
+  color-scheme: dark;
   background-color: #0b1112;
 }
 
 body {
-  @apply min-h-screen bg-zinc-950 font-sans text-zinc-200 antialiased;
+  @apply min-h-screen font-sans antialiased;
+  background-color: var(--kg-bg);
+  background-image: none;
+  color: var(--kg-ink-body);
+}
+
+body:has([data-testid="pay-link-checkout"], [data-testid="pos-root"]) {
+  @apply bg-zinc-950 text-zinc-200;
   background-color: #0b1112;
   background-image:
     linear-gradient(rgba(114, 185, 168, 0.055) 1px, transparent 1px),
@@ -20,50 +45,306 @@ body {
 }
 
 ::selection {
-  background: rgba(114, 185, 168, 0.3);
+  background: rgba(18, 108, 85, 0.22);
 }
 
 @layer components {
   .card {
-    @apply rounded-xl border border-[#72b9a8]/15 bg-[#111a1b]/95 backdrop-blur;
+    @apply rounded-2xl border border-[#e0e5d9] bg-[#fffdf8];
+    box-shadow: 0 8px 26px rgba(45, 70, 53, 0.055);
   }
   .input {
-    @apply w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-600 focus:border-kas-500 focus:outline-none focus:ring-1 focus:ring-kas-500 disabled:opacity-50;
+    @apply w-full rounded-lg border border-[#cbd6cb] bg-white px-3 py-2 text-sm text-[#183b32] placeholder:text-[#6b7f76] focus:border-[#126c55] focus:outline-none focus:ring-1 focus:ring-[#126c55] disabled:opacity-50;
   }
   .label {
-    @apply mb-1.5 block text-xs font-medium uppercase tracking-wide text-zinc-400;
+    @apply mb-1.5 block text-xs font-medium uppercase tracking-wide text-[#4c5f57];
   }
   .btn {
-    @apply inline-flex items-center justify-center gap-2 rounded-lg px-4 py-2 text-sm font-medium transition focus:outline-none focus-visible:ring-2 focus-visible:ring-kas-400 disabled:cursor-not-allowed disabled:opacity-50;
+    @apply inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2 text-sm font-medium transition focus:outline-none focus-visible:ring-2 focus-visible:ring-[#126c55] disabled:cursor-not-allowed disabled:opacity-50;
   }
   .btn-primary {
-    @apply btn bg-kas-400 text-[#0a1412] hover:bg-kas-200;
+    @apply btn bg-[#126c55] text-white hover:bg-[#0d5644];
+    box-shadow: 0 5px 14px rgba(18, 108, 85, 0.16);
   }
   .btn-secondary {
-    @apply btn border border-white/[0.14] bg-[#162021] text-[#edf3f2] hover:border-white/25 hover:bg-[#1b2728];
+    @apply btn border border-[#c9d5ca] bg-[#fffdf8] text-[#183b32] hover:border-[#b5c7b8] hover:bg-[#eef4e9];
   }
   .btn-danger {
-    @apply btn border border-red-900/70 bg-red-950/40 text-red-300 hover:bg-red-950/70;
+    @apply btn border border-red-200 bg-red-50 text-red-700 hover:bg-red-100;
   }
   .btn-ghost {
-    @apply btn text-zinc-400 hover:bg-zinc-800/70 hover:text-zinc-100;
+    @apply btn text-[#435b52] hover:bg-[#e8efe3] hover:text-[#183b32];
   }
   .badge {
-    @apply inline-flex items-center rounded-full border px-2 py-0.5 text-xs font-medium;
+    @apply inline-flex items-center rounded-full border border-[#c7d9cc] bg-[#e6f2e8] px-2.5 py-0.5 text-xs font-medium text-[#126c55];
   }
-  /* Soft sage-teal ambient glow behind the homepage hero and product cards. */
   .hero-glow {
-    background-image: radial-gradient(ellipse 70% 50% at 50% 30%, rgba(62, 138, 122, 0.16), transparent 72%);
+    background-image:
+      radial-gradient(ellipse 55% 70% at 85% 40%, rgba(174, 215, 190, 0.48), transparent 75%),
+      radial-gradient(ellipse 45% 55% at 5% 0%, rgba(246, 226, 194, 0.58), transparent 75%);
   }
   .network-pill {
-    @apply inline-flex items-center gap-2 whitespace-nowrap rounded-full border border-[#72b9a8]/[0.22] bg-[#121c1d] px-3 py-1 font-mono text-xs text-[#9fb3b0];
+    @apply inline-flex items-center gap-2 whitespace-nowrap rounded-full border border-[#c7d9cc] bg-[#f1f6ee] px-3 py-1 font-mono text-xs text-[#2d5245];
   }
   .th {
-    @apply whitespace-nowrap px-3 py-2 text-left text-xs font-medium uppercase tracking-wide text-zinc-500;
+    @apply whitespace-nowrap px-3 py-2 text-left text-xs font-medium uppercase tracking-wide text-[#4c5f57];
   }
   .td {
-    @apply px-3 py-2.5 align-top text-sm;
+    @apply px-3 py-2.5 align-top text-sm text-[#253a34];
   }
+}
+
+/* Preserve original dark component tokens inside checkout pages and the Preview Live Checkout modal. */
+:is(
+  body:has([data-testid="pay-link-checkout"], [data-testid="pos-root"]),
+  [data-checkout-preview-modal]
+) .card {
+  border-radius: 0.75rem;
+  border-color: rgba(114, 185, 168, 0.15);
+  background: rgba(17, 26, 27, 0.95);
+  box-shadow: none;
+  backdrop-filter: blur(8px);
+}
+:is(
+  body:has([data-testid="pay-link-checkout"], [data-testid="pos-root"]),
+  [data-checkout-preview-modal]
+) .input {
+  border-color: #27272a;
+  background-color: #09090b;
+  color: #f4f4f5;
+}
+:is(
+  body:has([data-testid="pay-link-checkout"], [data-testid="pos-root"]),
+  [data-checkout-preview-modal]
+) .label {
+  color: #a1a1aa;
+}
+:is(
+  body:has([data-testid="pay-link-checkout"], [data-testid="pos-root"]),
+  [data-checkout-preview-modal]
+) .btn-primary {
+  border-radius: 0.5rem;
+  background-color: #72b9a8;
+  color: #0a1412 !important;
+  box-shadow: none;
+}
+:is(
+  body:has([data-testid="pay-link-checkout"], [data-testid="pos-root"]),
+  [data-checkout-preview-modal]
+) .btn-primary:hover {
+  background-color: #b7ded5;
+}
+:is(
+  body:has([data-testid="pay-link-checkout"], [data-testid="pos-root"]),
+  [data-checkout-preview-modal]
+) .btn-secondary {
+  border-radius: 0.5rem;
+  border-color: rgba(255, 255, 255, 0.14);
+  background-color: #162021;
+  color: #edf3f2;
+}
+:is(
+  body:has([data-testid="pay-link-checkout"], [data-testid="pos-root"]),
+  [data-checkout-preview-modal]
+) .btn-secondary:hover {
+  border-color: rgba(255, 255, 255, 0.25);
+  background-color: #1b2728;
+}
+:is(
+  body:has([data-testid="pay-link-checkout"], [data-testid="pos-root"]),
+  [data-checkout-preview-modal]
+) .btn-ghost {
+  color: #a1a1aa;
+}
+:is(
+  body:has([data-testid="pay-link-checkout"], [data-testid="pos-root"]),
+  [data-checkout-preview-modal]
+) .btn-ghost:hover {
+  background-color: rgba(39, 39, 42, 0.7);
+  color: #f4f4f5;
+}
+:is(
+  body:has([data-testid="pay-link-checkout"], [data-testid="pos-root"]),
+  [data-checkout-preview-modal]
+) .network-pill {
+  border-color: rgba(114, 185, 168, 0.22);
+  background-color: #121c1d;
+  color: #9fb3b0;
+}
+
+/* =========================================================================
+   Sitewide light theme tokens for chrome, public pages, docs and dashboard
+   (strictly excludes checkout pages, Preview Live Checkout modal, auto.js
+   popup sheet, contained dark code blocks, and the phone preview frame).
+   ========================================================================= */
+
+body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) .beta-banner {
+  background: #fff3db;
+  border-color: #ecd5aa;
+  color: #684719;
+}
+body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) .beta-banner :is(a, button, svg) {
+  color: #684719;
+}
+
+body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) > header {
+  background: rgba(250, 247, 240, 0.96);
+  border-color: #e2e5d9;
+}
+body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) > header :is(a:not(.btn-primary), nav button, [data-mobile-nav-toggle], [class*="text-zinc-"]) {
+  color: #294b3e;
+}
+body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) > header a > span span {
+  color: #126c55;
+}
+body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) > header nav a:hover,
+body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) > header nav button:hover {
+  background: #e8efe3;
+  color: #123f31;
+}
+body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) > header .btn-primary {
+  background: #126c55;
+  color: #ffffff !important;
+}
+body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) > header [data-mobile-nav-panel],
+body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) > header [data-developers-menu] {
+  background: #fffdf8;
+  border-color: #dce4d7;
+  box-shadow: 0 16px 36px rgba(24, 59, 50, 0.12);
+}
+body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) > header [data-mobile-auth-link] {
+  background: #ffffff;
+  border-color: #cbd7ca;
+  color: #183b32;
+}
+
+/* Light sitewide footer matching the warm emerald palette */
+body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) > footer {
+  background: #f2f5ec;
+  border-color: #dde4d7;
+  color: #465d54;
+}
+body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) > footer :is(p.uppercase, [class*="text-zinc-100"], [class*="text-zinc-200"]) {
+  color: #183b32;
+}
+body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) > footer a {
+  color: #365248;
+}
+body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) > footer a:hover {
+  color: #126c55;
+}
+body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) > footer [data-footer-kasgate] span span {
+  color: #126c55;
+}
+body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) > footer [data-powered-by-kaspa] > span:last-child {
+  color: #315448;
+}
+body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) > footer [class*="border-zinc-800"] {
+  border-color: #d8e1d3;
+}
+
+/* Token remapping for all non-checkout main content (public pages, docs, dashboard).
+   Uses :where() so component-specific rules stay clean and easy to reason about. */
+:where(body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) main) :where(h1, h2, h3, h4, strong, th, [class*="text-zinc-50"], [class*="text-zinc-100"], [class*="text-zinc-200"], [class*="text-zinc-300"], .text-white):not(.btn-primary):not(.btn-primary *):not([data-checkout-preview-modal]):not([data-checkout-preview-modal] *):not([data-kasgate-pay-sheet]):not([data-kasgate-pay-sheet] *):not([data-code-block]):not([data-code-block] *):not(.retail-phone):not(.retail-phone *) {
+  color: #183b32;
+}
+
+:where(body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) main) :where([class*="text-zinc-400"], [class*="text-zinc-500"], [class*="text-zinc-600"], [class*="text-[#9fb3b0]"]):not(.btn-primary):not(.btn-primary *):not([data-checkout-preview-modal]):not([data-checkout-preview-modal] *):not([data-kasgate-pay-sheet]):not([data-kasgate-pay-sheet] *):not([data-code-block]):not([data-code-block] *):not(.retail-phone):not(.retail-phone *) {
+  color: #4c5f57;
+}
+
+:where(body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) main) :where([class*="text-kas-"], [class*="text-teal-"], [class*="text-emerald-"], [class*="text-[#49eacb]"], [class*="text-[#72b9a8]"]):not(.btn-primary):not(.btn-primary *):not([data-checkout-preview-modal]):not([data-checkout-preview-modal] *):not([data-kasgate-pay-sheet]):not([data-kasgate-pay-sheet] *):not([data-code-block]):not([data-code-block] *):not(.retail-phone):not(.retail-phone *) {
+  color: #126c55;
+}
+
+:where(body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) main) :where([class*="bg-zinc-950"], [class*="bg-[#0b1112]"], [class*="bg-[#0a1412]"], [class*="bg-[#111a1b]"], [class*="bg-[#121c1d]"], [class*="bg-[#162021]"]):not([data-checkout-preview-modal]):not([data-checkout-preview-modal] *):not([data-kasgate-pay-sheet]):not([data-kasgate-pay-sheet] *):not([data-code-block]):not([data-code-block] *):not(.retail-phone):not(.retail-phone *):not(.btn-primary) {
+  background-color: #fffdf8;
+}
+
+:where(body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) main) :where([class*="bg-zinc-900"], [class*="bg-zinc-800"]):not([data-checkout-preview-modal]):not([data-checkout-preview-modal] *):not([data-kasgate-pay-sheet]):not([data-kasgate-pay-sheet] *):not([data-code-block]):not([data-code-block] *):not(.retail-phone):not(.retail-phone *):not(.btn-primary) {
+  background-color: #f2f5ec;
+}
+
+:where(body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) main) :where([class*="border-zinc-900"], [class*="border-zinc-800"], [class*="border-zinc-700"], [class*="border-white/"]):not([data-checkout-preview-modal]):not([data-checkout-preview-modal] *):not([data-kasgate-pay-sheet]):not([data-kasgate-pay-sheet] *):not([data-code-block]):not([data-code-block] *):not(.retail-phone):not(.retail-phone *) {
+  border-color: #dce4d7;
+}
+
+:where(body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) main) :where([class*="divide-zinc-800"], [class*="divide-zinc-900"]):not([data-checkout-preview-modal]):not([data-checkout-preview-modal] *) > :not([hidden]) ~ :not([hidden]) {
+  border-color: #e3e9dd;
+}
+
+/* Emerald / teal tinted pills, tabs and active states */
+:where(body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) main) :where([class*="bg-kas-950"], [class*="bg-kas-500/"], [class*="bg-kas-400/"], [class*="bg-[#72b9a8]/"], [class*="bg-teal-950"], [class*="bg-teal-500/"], [class*="bg-emerald-950"], [class*="bg-emerald-500/"]):not([data-checkout-preview-modal]):not([data-checkout-preview-modal] *):not([data-kasgate-pay-sheet]):not([data-kasgate-pay-sheet] *):not([data-code-block]):not([data-code-block] *) {
+  background-color: #e5f3ea;
+  border-color: #b7d9c6;
+}
+
+/* Warm amber warnings and notices */
+:where(body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) main) :where([class*="bg-amber-950"], [class*="bg-amber-500/"], [class*="bg-yellow-950"]):not([data-checkout-preview-modal]):not([data-checkout-preview-modal] *):not([data-kasgate-pay-sheet]):not([data-kasgate-pay-sheet] *) {
+  background-color: #fff6e0;
+  border-color: #ebd09b;
+}
+:where(body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) main) :where([class*="text-amber-200"], [class*="text-amber-300"], [class*="text-amber-400"], [class*="text-yellow-300"]):not([data-checkout-preview-modal]):not([data-checkout-preview-modal] *):not([data-kasgate-pay-sheet]):not([data-kasgate-pay-sheet] *) {
+  color: #824f0c;
+}
+
+/* Accessible error / red states */
+:where(body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) main) :where([class*="bg-red-950"], [class*="bg-red-500/"], [class*="bg-rose-950"]):not([data-checkout-preview-modal]):not([data-checkout-preview-modal] *):not([data-kasgate-pay-sheet]):not([data-kasgate-pay-sheet] *) {
+  background-color: #fef2f2;
+  border-color: #fecaca;
+}
+:where(body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) main) :where([class*="text-red-200"], [class*="text-red-300"], [class*="text-red-400"], [class*="text-rose-300"]):not([data-checkout-preview-modal]):not([data-checkout-preview-modal] *):not([data-kasgate-pay-sheet]):not([data-kasgate-pay-sheet] *) {
+  color: #b91c1c;
+}
+
+/* Info blue / sky states */
+:where(body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) main) :where([class*="bg-blue-950"], [class*="bg-sky-950"], [class*="bg-blue-500/"]):not([data-checkout-preview-modal]):not([data-checkout-preview-modal] *) {
+  background-color: #eff6ff;
+  border-color: #bfdbfe;
+}
+:where(body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) main) :where([class*="text-blue-200"], [class*="text-blue-300"], [class*="text-sky-300"]):not([data-checkout-preview-modal]):not([data-checkout-preview-modal] *) {
+  color: #1d4ed8;
+}
+
+/* Tables on docs, directory, and dashboard */
+:where(body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) main) table:not([data-checkout-preview-modal] table) {
+  border-color: #dce4d7;
+}
+:where(body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) main) thead:not([data-checkout-preview-modal] thead) {
+  background-color: #f1f5ec;
+  border-color: #dce4d7;
+}
+:where(body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) main) tbody tr:not([data-checkout-preview-modal] tbody tr) {
+  border-color: #e4eadf;
+}
+
+/* Inline code chips outside contained dark code blocks */
+:where(body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) main) code:not(pre code):not([data-code-block] *):not([data-checkout-preview-modal] *):not([data-kasgate-pay-sheet] *) {
+  color: #125c49;
+}
+
+/* Contained dark code block copy button readability */
+[data-code-block] button {
+  border-color: #34524a !important;
+  background-color: #1e352f !important;
+  color: #d7efe7 !important;
+}
+[data-code-block] button:hover {
+  background-color: #27443c !important;
+  color: #ffffff !important;
+}
+
+/* Primary button text always stays crisp white on light pages */
+body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) .btn-primary:not([data-checkout-preview-modal] *):not([data-kasgate-pay-sheet] *) {
+  color: #ffffff !important;
+}
+body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) .btn-primary:not([data-checkout-preview-modal] *):not([data-kasgate-pay-sheet] *) * {
+  color: #ffffff !important;
+}
+
+/* Keep select / option / textarea readable on light pages */
+body:not(:has([data-testid="pay-link-checkout"], [data-testid="pos-root"])) :is(input, select, textarea):not([data-checkout-preview-modal] *):not([data-kasgate-pay-sheet] *) {
+  color-scheme: light;
 }
 
 html[data-beta-banner-dismissed] .beta-banner {
@@ -111,19 +392,12 @@ html[data-beta-banner-dismissed] .beta-banner {
   }
 }
 
-/* Printed or saved PDF receipts: refund txid links print as dark, underlined text with strong contrast. */
-
 /* Warm retail styling for marketing pages. */
-body:has(.retail-page:not([data-pay-surfaces])) {
-  background-color: #faf7f0;
-  background-image: none;
-}
-
 .retail-page {
   width: 100%;
   min-width: 0;
-  background-color: #faf7f0;
-  color: #253a34;
+  background-color: var(--kg-bg);
+  color: var(--kg-ink-body);
 }
 
 .retail-page .hero-glow,
@@ -133,41 +407,8 @@ body:has(.retail-page:not([data-pay-surfaces])) {
     radial-gradient(ellipse 45% 55% at 5% 0%, rgba(246, 226, 194, 0.65), transparent 75%);
 }
 
-.retail-page :is(h1, h2, h3, [class*="text-zinc-50"], [class*="text-zinc-100"], [class*="text-zinc-200"], [class*="text-zinc-300"]) {
-  color: #183b32;
-}
-.retail-page :is([class*="text-zinc-400"], [class*="text-zinc-500"]) {
-  color: #4c5f57;
-}
-.retail-page :is([class*="text-kas-"], a:not(.btn)) {
+.retail-page :is(a:not(.btn)) {
   color: #126c55;
-}
-.retail-page .btn-primary {
-  color: #ffffff;
-  background-color: #126c55;
-  border-radius: 0.8rem;
-  box-shadow: 0 5px 14px rgba(18, 108, 85, 0.16);
-}
-.retail-page .btn-primary:hover {
-  background-color: #0d5644;
-}
-.retail-page .btn-secondary {
-  color: #183b32;
-  background-color: #fffdf8;
-  border-color: #c9d5ca;
-  border-radius: 0.8rem;
-}
-.retail-page .btn-secondary:hover {
-  background-color: #eef4e9;
-}
-
-.retail-page .card,
-.retail-card {
-  background: #fffdf8;
-  border-color: #e0e5d9;
-  border-radius: 1.25rem;
-  box-shadow: 0 8px 28px rgba(45, 70, 53, 0.06);
-  backdrop-filter: none;
 }
 
 .retail-page [data-path-card="store"] {
@@ -364,33 +605,6 @@ body:has(.retail-page:not([data-pay-surfaces])) {
   }
 }
 
-body:has(.retail-page:not([data-pay-surfaces])) > header {
-  background: rgba(250, 247, 240, 0.96);
-  border-color: #e2e5d9;
-}
-body:has(.retail-page:not([data-pay-surfaces])) > header :is(a:not(.btn-primary), nav button, [data-mobile-nav-toggle], [class*="text-zinc-"]) {
-  color: #294b3e;
-}
-body:has(.retail-page:not([data-pay-surfaces])) > header nav a:hover,
-body:has(.retail-page:not([data-pay-surfaces])) > header nav button:hover {
-  background: #e8efe3;
-  color: #123f31;
-}
-body:has(.retail-page:not([data-pay-surfaces])) > header .btn-primary {
-  background: #126c55;
-  color: #fff;
-}
-body:has(.retail-page:not([data-pay-surfaces])) > header [data-mobile-nav-panel],
-body:has(.retail-page:not([data-pay-surfaces])) > header [data-developers-menu] {
-  background: #fffdf8;
-  border-color: #dce4d7;
-}
-
-/* Subtle softening for the remaining marketing pages. */
-body:has(.retail-subtle) {
-  background-color: #14201e;
-  background-image: radial-gradient(ellipse 70% 35% at 50% 0%, rgba(114, 185, 168, 0.18), transparent 75%);
-}
 .retail-subtle > section,
 .retail-subtle > div.card {
   border-radius: 1.25rem;
@@ -421,39 +635,7 @@ body:has(.retail-subtle) {
 [data-pay-surfaces] article > div:first-child > span:first-child {
   background: #183b32;
   border-color: #183b32;
-}
-
-/* Readable contrast for light marketing pages. */
-.retail-page .btn-primary {
-  color: #ffffff !important;
-}
-
-body:has(.retail-page:not([data-pay-surfaces])) .beta-banner {
-  background: #fff1d6;
-  border-color: #ecd5aa;
-  color: #684719;
-}
-body:has(.retail-page:not([data-pay-surfaces])) .beta-banner :is(a, button, svg) {
-  color: #684719;
-}
-
-body:has(.retail-page:not([data-pay-surfaces])) > header a > span span {
-  color: #126c55;
-}
-
-body:has(.retail-page:not([data-pay-surfaces])) > header [data-mobile-auth-link] {
-  background: #ffffff;
-  border-color: #cbd7ca;
-  color: #183b32;
-}
-
-body:has(.retail-page:not([data-pay-surfaces])) > footer {
-  background: #0b1112;
-  color: #b0bcb7;
-}
-
-html {
-  background-color: #0b1112;
+  color: #ffffff;
 }
 
 

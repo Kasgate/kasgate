@@ -1,5 +1,6 @@
 import { Link2, QrCode, Send, ShoppingBag, Store, UserPlus, Wallet } from "lucide-react";
 import Link from "next/link";
+import { PayoutHelpLinks } from "@/components/payout-help-links";
 import { PoweredByKaspa } from "@/components/powered-by-kaspa";
 import { pageMetadata } from "@/lib/seo";
 
@@ -20,7 +21,7 @@ export default function BusinessPage() {
   return (
     <div className="retail-page"><div className="mx-auto min-w-0 max-w-6xl px-4 py-10 sm:py-14">
       <section className="retail-intro mx-auto max-w-3xl rounded-3xl px-2 py-6 text-center sm:px-8 sm:py-10">
-        <p className="text-sm font-medium text-kas-300">For businesses</p>
+        <p className="text-sm font-medium text-kas-300">For businesses · Customers pay with Kaspa</p>
         <h1 className="mt-3 text-3xl font-bold tracking-tight text-zinc-50 sm:text-5xl">Simple payments for your business</h1>
         <p className="mt-4 text-base leading-relaxed text-zinc-400 sm:text-lg">
           Set your prices in your local currency and get paid quickly, online or in person. No monthly fees, and your money goes directly to you.
@@ -29,6 +30,8 @@ export default function BusinessPage() {
           <Link href="/onboarding?path=store" className="btn-primary min-h-[44px] px-6 py-3 text-base">Sign up and start selling</Link>
           <Link href="/dashboard" className="btn-secondary min-h-[44px] px-6 py-3 text-base">Go to your dashboard</Link>
         </div>
+        <p className="mt-3 text-xs text-zinc-400" data-payout-after-signup="">You can add how you get paid after signup.</p>
+        <PayoutHelpLinks className="mt-3 justify-center" />
       </section>
 
       <section id="ways" className="mt-12 scroll-mt-20 sm:mt-16" aria-labelledby="business-ways">

@@ -44,6 +44,7 @@ import { OfframpHooksPanel } from "./offramp-hooks-panel";
 import { PasskeysPanel } from "./passkeys-panel";
 import { MerchantShowcasePanel } from "./merchant-showcase-panel";
 import { PayOpsPanel } from "./pay-ops-panel";
+import { PayoutHelpLinks } from "./payout-help-links";
 import { PayoutSetupPanel } from "./payout-setup-panel";
 import { ShopifyLogo, WooCommerceLogo } from "./pay-surfaces";
 import { PaymentLinksPanel } from "./payment-links-panel";
@@ -399,6 +400,7 @@ export function DashboardClient({ sellKasEnabled = false }: { sellKasEnabled?: b
             </button>
           </div>
 
+          <PayoutHelpLinks className="mb-4" label="Guides:" />
           <div className="lg:grid lg:grid-cols-[13rem_minmax(0,1fr)] lg:gap-8" data-dashboard-layout="">
             <DashboardSectionNav tab={activeTab} />
             <div className="min-w-0">
