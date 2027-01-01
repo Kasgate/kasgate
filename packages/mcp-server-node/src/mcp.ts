@@ -6,6 +6,7 @@ import type { VaultClosePath } from "./covenant-vault.js";
 import type { KasGateAgentClient } from "./gateway.js";
 import { SERVER_NAME, SERVER_VERSION, type HttpMethod, type PaidCallResult } from "./types.js";
 import { redactSecrets } from "./validation.js";
+import { INVOICE_TOOL_INPUT_SCHEMA } from "./invoice-payments.js";
 
 const SUPPORTED_PROTOCOL_VERSIONS = ["2025-03-26", "2024-11-05"] as const;
 
@@ -218,6 +219,12 @@ export const MCP_TOOLS: readonly McpToolDefinition[] = [
       additionalProperties: false,
     },
   },
+  {
+    name: "pay_invoice_with_kas",
+    description:
+      "Quote, pay, or track an external invoice with KAS under the local wallet and per agent spending limits. The wallet owner must enable this tool locally. Supports invoices and x402 transaction proof payments; standard x402 signed payments are refused.",
+    inputSchema: INVOICE_TOOL_INPUT_SCHEMA,
+  },
 ];
 
 /** vault_open utxoVout must be a JSON number that is a non-negative safe integer (no coercion of booleans/strings/null). */
@@ -366,6 +373,18 @@ export class McpStdioServer {
           }
           break;
         }
+
+        case "pay_invoice_with_kas":
+          data = await this.#client.payInvoiceWithKas(args);
+          if (
+            typeof data === "object" &&
+            data !== null &&
+            (data as Record<string, unknown>).ok === false &&
+            (data as Record<string, unknown>).available !== false
+          ) {
+            isError = true;
+          }
+          break;
 
         case "wallet_status":
           data = await this.#client.getWalletStatus();

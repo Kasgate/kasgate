@@ -120,7 +120,7 @@ describe("per agent caps config", () => {
     };
     expect(plugin.version).toBe(SERVER_VERSION);
     expect(plugin.artifacts.npm.version).toBe(SERVER_VERSION);
-    expect(plugin.tools).toHaveLength(9);
+    expect(plugin.tools).toHaveLength(10);
     expect(plugin.tools.map((t) => t.name)).toEqual(MCP_TOOLS.map((t) => t.name));
   });
 
@@ -577,7 +577,7 @@ describe("local agent sub key and treasury per agent caps", () => {
 });
 
 describe("version", () => {
-  it("is 0.1.6", () => {
-    expect(SERVER_VERSION).toBe("0.1.6");
+  it("is 0.1.7", () => {
+    expect(SERVER_VERSION).toBe("0.1.7");
   });
 });

@@ -35,6 +35,8 @@ import {
   computeSpendHeadroom,
   evaluatePolicy,
   isSlugAllowed,
+  parseAllowlistMode,
+  parseStrictEnvKasCap,
   PolicyError,
   type ParsedPolicy,
 } from "./policy.js";
@@ -46,7 +48,8 @@ import {
   parsePaymentReceipt,
   ProtocolError,
 } from "./protocol.js";
-import { parseSompiString, sompiToKas } from "./sompi.js";
+import { kasToSompi, parseSompiString, sompiToKas } from "./sompi.js";
+import { InvoicePayments } from "./invoice-payments.js";
 import {
   agentBudgetKeyHash,
   agentBudgetKeyPrefix,
@@ -156,6 +159,8 @@ export interface KasGateAgentClientOptions {
   gatewayUrl?: string;
   kaspaApiUrl?: string;
   fetch?: FetchLike;
+  /** Optional transport for external x402 invoice requests (defaults to DNS pinned public HTTPS). */
+  invoiceExternalFetch?: FetchLike;
   paymentProvider?: PaymentSettlementProvider;
   /** Environment used to load operator per agent caps (defaults to process.env). */
   env?: NodeJS.ProcessEnv;
@@ -231,7 +236,15 @@ export class KasGateAgentClient {
   #serverLimitsError: string | null = null;
   readonly #agentBudgetSelfLimitsLookup: (() => Promise<unknown>) | null;
 
+  readonly #env: NodeJS.ProcessEnv;
+  readonly #preloadedAgentCaps: boolean;
+  readonly #invoiceExternalFetch: FetchLike | null;
+  #invoicePayments: InvoicePayments | null = null;
+
   constructor(options: KasGateAgentClientOptions) {
+    this.#env = options.env ?? process.env;
+    this.#preloadedAgentCaps = options.agentCaps !== undefined;
+    this.#invoiceExternalFetch = options.invoiceExternalFetch ?? null;
     this.key = options.key;
     this.policy = options.policy;
     this.ledger = options.ledger;
@@ -1797,6 +1810,125 @@ export class KasGateAgentClient {
         : null,
       spendHeadroom: computeSpendHeadroom(this.policy, after.usedSompi, after.txCount),
     };
+  }
+
+  /** Quote, execute, or track an external invoice payment under the same wallet and per agent caps. */
+  async payInvoiceWithKas(args: Record<string, unknown>): Promise<Record<string, unknown>> {
+    this.#invoicePayments ??= new InvoicePayments({
+      key: this.key,
+      policy: this.policy,
+      ledger: this.ledger,
+      network: this.network,
+      gatewayUrl: this.gatewayUrl,
+      kaspaApiUrl: this.kaspaApiUrl,
+      env: this.#env,
+      scope: JSON.stringify([this.network, this.gatewayUrl, this.key.address, this.activeAgentIdentity().kind, this.activeAgentIdentity().id]),
+      budgetKeyMode: this.#agentBudgetKey !== null,
+      agentKeyId: this.agentKey?.agentKeyId ?? null,
+      agentLabel: this.agentKey?.label ?? null,
+      fetch: (url, init) => this.safeFetch(url, init, { attachAgentBudgetKey: false }),
+      ...(this.#invoiceExternalFetch ? { externalFetch: this.#invoiceExternalFetch } : {}),
+      assertActive: () => this.assertAgentKeyActive(),
+      checkBudget: (amount) => this.assertInvoiceBudget(amount),
+      feeRate: () => this.fetchFeerateSompiPerGram(),
+      redactionTokens: () => this.redactionTokens(),
+    });
+    return await this.#invoicePayments.run(args);
+  }
+
+  private assertInvoiceBudget(amount: bigint): void {
+    const invalid = (): never => {
+      throw new PolicyError("Invalid or unreadable spending limits; refusing to pay the invoice.");
+    };
+    const valid = (v: unknown): v is bigint => typeof v === "bigint" && v >= 0n;
+    const env = this.#env;
+    let perCall = this.policy.maxPerPaymentSompi;
+    let daily = this.policy.dailyCapSompi;
+    if (!valid(perCall) || !valid(daily)) return invalid();
+
+    const utcUsed = (): bigint => this.ledger.getUsageUtcDay(this.usageFilter()).usedSompi;
+    const dailyUsed = this.getDailyUsage().usedSompi;
+    if (!valid(dailyUsed)) return invalid();
+
+    const checkDaily = (cap: bigint, used: bigint, label: string): void => {
+      if (!valid(cap) || !valid(used)) return invalid();
+      if (amount > 0n && used + amount > cap) {
+        throw new PolicyError("Payment blocked by wallet policy: " + label + " daily cap exceeded.");
+      }
+    };
+    const checkCall = (cap: bigint, label: string): void => {
+      if (!valid(cap)) return invalid();
+      if (amount > cap) {
+        throw new PolicyError("Payment blocked by wallet policy: " + label + " per payment cap exceeded.");
+      }
+    };
+
+    try {
+      // Original policy values must remain valid even if a compiled policy was supplied directly.
+      kasToSompi(this.policy.raw.maxPerPaymentKas);
+      kasToSompi(this.policy.raw.dailyCapKas);
+      parseAllowlistMode(this.policy.allowlistMode);
+      if (this.policy.allowlistMode !== "open" && this.policy.allowlistMode !== "strict") return invalid();
+      if (this.policy.dailyCapWindow !== "rolling24h" && this.policy.dailyCapWindow !== "utc_day") return invalid();
+
+      for (const name of ["KASGATE_MAX_PER_CALL_KAS", "KASGATE_MAX_PER_PAYMENT_KAS", "KASGATE_DAILY_LIMIT_KAS", "KASGATE_DAILY_CAP_KAS"]) {
+        const raw = env[name];
+        if (raw === undefined) continue;
+        if ((name === "KASGATE_MAX_PER_PAYMENT_KAS" || name === "KASGATE_DAILY_CAP_KAS") && raw.trim() === "") continue;
+        const cap = parseStrictEnvKasCap(raw, name);
+        if (cap === undefined) return invalid();
+        if (name === "KASGATE_MAX_PER_CALL_KAS" || name === "KASGATE_MAX_PER_PAYMENT_KAS") {
+          if (cap < perCall) perCall = cap;
+        } else if (name === "KASGATE_DAILY_LIMIT_KAS") {
+          checkDaily(cap, utcUsed(), "UTC");
+        } else if (cap < daily) {
+          daily = cap;
+        }
+      }
+      checkCall(perCall, "wallet");
+      checkDaily(daily, dailyUsed, "wallet");
+
+      if (this.agentKey !== null) {
+        const a = this.agentKey.attestation;
+        const subMax = parseSompiString(a.maxPerPaymentSompi, "agent maxPerPaymentSompi");
+        const subDaily = parseSompiString(a.dailyCapSompi, "agent dailyCapSompi");
+        if (!Array.isArray(a.allowedSlugs) || a.allowedSlugs.some((s) => typeof s !== "string")) return invalid();
+        if (a.allowedSlugs.length > 0 && !a.allowedSlugs.includes("pay-any-invoice")) {
+          throw new PolicyError("The agent subkey is not authorized to pay external invoices.");
+        }
+        checkCall(subMax, "agent subkey");
+        checkDaily(subDaily, this.ledger.getUsage24h({ agentKeyId: this.agentKey.agentKeyId }).usedSompi, "agent subkey");
+      }
+
+      // Reload current operator caps so a file that became malformed fails closed.
+      const configs = [this.#agentCaps];
+      if (!this.#preloadedAgentCaps) configs.push(loadAgentCapsConfig(env, this.ledger.filePath));
+      const ids = this.activeAgentIdentity().lookupIds;
+      for (const config of configs) {
+        if (!(config.agents instanceof Map)) return invalid();
+        const entries = [...config.agents.values()];
+        if (config.defaultCaps !== null) entries.push(config.defaultCaps);
+        for (const entry of entries) {
+          if (typeof entry !== "object" || entry === null) return invalid();
+          if (entry.maxPerCallSompi === undefined && entry.dailyLimitSompi === undefined) return invalid();
+          if (entry.maxPerCallSompi !== undefined && !valid(entry.maxPerCallSompi)) return invalid();
+          if (entry.dailyLimitSompi !== undefined && !valid(entry.dailyLimitSompi)) return invalid();
+        }
+        const entry = lookupAgentCaps(config, ids);
+        if (entry !== null) {
+          const usage = this.ledger.getScopedUsageUtcDay(this.agentScopeMatcher());
+          if (entry.maxPerCallSompi !== undefined) checkCall(entry.maxPerCallSompi, "per agent");
+          if (entry.dailyLimitSompi !== undefined) {
+            checkDaily(entry.dailyLimitSompi, usage.committedSompi + usage.reservedSompi, "per agent UTC");
+          }
+        }
+      }
+      if (this.#serverLimitsError !== null) throw new PolicyError(this.#serverLimitsError);
+      if (amount > 0n) this.assertAgentCapsAllow(amount);
+    } catch (err) {
+      if (err instanceof PolicyError) throw err;
+      return invalid();
+    }
   }
 
   /** Read only budget status for the active agent key. Never returns secrets. */

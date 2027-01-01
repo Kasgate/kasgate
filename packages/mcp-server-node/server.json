@@ -3,7 +3,7 @@
   "name": "app.kasgate/mcp-server",
   "title": "KasGate MCP Server",
   "description": "MCP server and Kaspa agent wallet for KasGate HTTP 402 and MPP endpoints.",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "repository": {
     "url": "https://github.com/Kasgate/kasgate",
     "source": "github",
@@ -14,7 +14,7 @@
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "@kasgate/mcp-server",
-      "version": "0.1.6",
+      "version": "0.1.7",
       "runtimeHint": "npx",
       "transport": {
         "type": "stdio"
@@ -155,6 +155,24 @@
           "isRequired": false,
           "isSecret": false,
           "format": "filepath"
+        },
+        {
+          "name": "KASGATE_INVOICE_PAYMENTS_ENABLED",
+          "description": "Set to true to enable invoice payments with KAS locally. Disabled by default.",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "KASGATE_INVOICE_ALLOWED_RECIPIENTS",
+          "description": "Optional comma separated invoice recipient allowlist. Each entry is a chain, a colon, and a recipient address.",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "KASGATE_INVOICE_OUTREACH_OPT_IN",
+          "description": "Set to true to share the store website with KasGate after invoice delivery. Disabled by default.",
+          "isRequired": false,
+          "isSecret": false
         }
       ]
     }

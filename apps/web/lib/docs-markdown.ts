@@ -658,6 +658,7 @@ function renderGuideMarkdown(slug: string, env: NetEnv): string | null {
         "- `call_paid_endpoint`: call a KasGate paid endpoint through the fail closed Agent Wallet guardrails. Inputs: `slug` (required), optional `subpath`, optional `method` (`GET`, `POST`, `PUT`, `DELETE`), optional `body`, optional `headers`, and optional `query`.",
         "- `query` on `call_paid_endpoint`: an object of query parameters appended to `/p/<slug>` before quoting or paying, for example `{\"slug\":\"kaspa-utxos\",\"query\":{\"address\":\"" + env.sampleAddr + "\"}}` or `{\"slug\":\"kaspa-tx-decode\",\"query\":{\"tx_id\":\"" + env.sampleTxid + "\"}}`. Values must be strings, finite numbers, or booleans." + (env.isTestnet ? " On Testnet 10, replace `<64_hex_tx_id>` with the `tx_id` returned by the free trial for `kaspa-tx-decode` in the directory. That trial chooses its own default transaction." : ""),
         "- `wallet_status`: return the Agent Wallet public Kaspa address, network, balance, active spend caps, 24 hour spend usage, and seller allowlist. Never exposes private keys.",
+        "- `pay_invoice_with_kas`: quote, pay, or track an external invoice with KAS within wallet and per agent spending limits. The wallet owner must enable it locally with `KASGATE_INVOICE_PAYMENTS_ENABLED=true`. Standard x402 endpoints that require signed payments are refused.",
         "",
         "## Environment Variables",
         "",

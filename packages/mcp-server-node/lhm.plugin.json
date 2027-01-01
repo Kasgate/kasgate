@@ -1,7 +1,7 @@
 {
   "identifier": "kasgate-mcp-server",
   "name": "KasGate MCP Server",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "description": "MCP server and Kaspa agent wallet for KasGate HTTP 402 and MPP endpoints.",
   "author": "KasGate",
   "authorUrl": "https://github.com/Kasgate",
@@ -17,7 +17,7 @@
   "artifacts": {
     "npm": {
       "packageName": "@kasgate/mcp-server",
-      "version": "0.1.6"
+      "version": "0.1.7"
     }
   },
   "deploymentOptions": [
@@ -278,6 +278,116 @@
           "closePath"
         ],
         "additionalProperties": false
+      }
+    },
+    {
+      "name": "pay_invoice_with_kas",
+      "description": "Quote, pay, or track an external invoice with KAS under the local wallet and per agent spending limits. The wallet owner must enable this tool locally. Supports invoices and x402 transaction proof payments; standard x402 signed payments are refused.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "action"
+        ],
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "quote",
+              "execute",
+              "status"
+            ]
+          },
+          "invoice": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "chain",
+              "asset",
+              "recipient_address",
+              "amount",
+              "invoice_expires_at"
+            ],
+            "properties": {
+              "chain": {
+                "type": "string",
+                "enum": [
+                  "base",
+                  "bnb",
+                  "solana",
+                  "ethereum"
+                ]
+              },
+              "asset": {
+                "type": "string",
+                "enum": [
+                  "USDC",
+                  "USDT",
+                  "ETH"
+                ]
+              },
+              "recipient_address": {
+                "type": "string"
+              },
+              "amount": {
+                "type": "string",
+                "description": "Positive decimal amount of the destination asset."
+              },
+              "invoice_expires_at": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "invoice_reference": {
+                "type": "string"
+              },
+              "store_domain": {
+                "type": "string"
+              }
+            }
+          },
+          "x402": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "url"
+            ],
+            "properties": {
+              "url": {
+                "type": "string",
+                "format": "uri"
+              },
+              "method": {
+                "type": "string",
+                "enum": [
+                  "GET",
+                  "POST"
+                ]
+              },
+              "body": {
+                "type": "string"
+              }
+            }
+          },
+          "quote_id": {
+            "type": "string"
+          },
+          "max_total_kas": {
+            "type": "string",
+            "description": "Maximum total KAS to spend, including the Kaspa network fee."
+          },
+          "idempotency_key": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "payment_id": {
+            "type": "string"
+          },
+          "test_scenario": {
+            "type": "string",
+            "description": "Optional simulated scenario for Testnet quotes only."
+          }
+        }
       }
     }
   ]

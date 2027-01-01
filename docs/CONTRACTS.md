@@ -1421,6 +1421,8 @@ Additive, strictly non-custodial contract wiring GateKeeper routing (`POST /v1/g
 * **Metrics:** `GET /v1/gatekeeper/covenants/metrics` (JSON) and `GET /v1/gatekeeper/covenants/metrics.prom` (Prometheus) expose `open_vaults`, `accepted_vouchers`, `cooperative_closes`, `batch_closes`, `refunds`, `failed_preflight_checks`, and `total_settled_sompi`.
 * **MCP tools (`@kasgate/mcp-server`):** `vault_open`, `vault_check`, and `vault_close` enforce testnet-10 network checks, `0.41 KAS` minimum capacity/close, wallet spend caps, `0600` + `O_NOFOLLOW` atomic persistence, and strict owner-treasury vs scoped agent sub-key isolation.
 
+* **MCP invoice payments (`@kasgate/mcp-server`):** `pay_invoice_with_kas` checks `GET /v1/invoice-swaps/config` before quoting, creating, and tracking invoice payments. It requires local owner opt in and enforces wallet and per agent spending limits.
+
 ## KasGate Pay accounting export
 
 CSV export: `GET /v1/pay/export.csv`. Each order has one order row, followed by one row for each completed refund. The JSON export `GET /v1/pay/export.json` keeps one entry per order.
