@@ -197,6 +197,8 @@ function renderGuideMarkdown(slug: string, env: NetEnv): string | null {
         "",
         "Each export contains at most 10,000 orders, oldest first. If more orders match, narrow the date range to export the remaining orders.",
         "",
+        "In the Orders and Bookkeeping CSV exports, `fiat_amount` and `fiat_currency` are the price in the currency the merchant set, for example 5.00 and EUR. Orders without a stored price currency show the USD amount and USD. `gross_fiat_usd` is the order value in USD. All three are empty on refund rows.",
+        "",
         "In CSV exports, each completed refund has its own row with `refund_asset` and `refund_asset_amount`. `refund_asset` is KAS, USDC or USDT. `refund_asset_amount` is the exact refunded amount at the asset's own decimals: 8 for KAS and 6 for USDC and USDT.",
         "",
         "The Orders, Bookkeeping and Period & tax CSV exports include `refund_kas_usd_rate` (the KAS/USD rate stored when the refund completed) and `refund_usd_value` (the USD value of that refund), followed by three filing currency columns at the end: `filing_currency`, `kas_filing_rate_at_sale`, and `kas_filing_rate_at_refund`.",
@@ -529,9 +531,9 @@ function renderGuideMarkdown(slug: string, env: NetEnv): string | null {
 
     case "kasrelay":
       return [
-        "# Selling Kaspa Node Access with KasRelay (" + env.networkName + ")",
+        "# Selling Kaspa Node Access with KasGate (" + env.networkName + ")",
         "",
-        "List your Kaspa node as a paid endpoint, publish live block sync health badges to buyers, and earn KAS per call (1.5% KasRelay protocol fee).",
+        "List your Kaspa node as a paid endpoint, publish live block sync health badges to buyers, and earn KAS per call (1.5% Kaspa node protocol fee).",
         "",
         "## Pricing Abuse Resistance",
         "",
@@ -575,7 +577,7 @@ function renderGuideMarkdown(slug: string, env: NetEnv): string | null {
       return [
         "# Covenant Upgrades (Testnet 10 Only)",
         "",
-        "KasGate covenant upgrades cover streaming micro call vaults, KasRelay node staking vaults, and covenant bound compute credit vouchers.",
+        "KasGate covenant upgrades cover streaming micro call vaults, Kaspa node staking vaults, and covenant bound compute credit vouchers.",
         "",
         "## Availability",
         "",

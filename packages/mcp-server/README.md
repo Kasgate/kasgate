@@ -25,7 +25,7 @@ Stdio MCP server for KasGate. Tools:
 | `gatekeeper_address_summary(address)` | GateKeeper `GET /v1/gatekeeper/l1/address/{address}`. Only checksummed `kaspatest:` addresses (Schnorr, ECDSA or script hash) are sent; mainnet `kaspa:` and malformed addresses are refused before any request. |
 | `gatekeeper_tx_summary(tx_id)` | GateKeeper `GET /v1/gatekeeper/l1/tx/{tx_id}`; `tx_id` must be exactly 64 lowercase hex characters. |
 | `gatekeeper_health` | GateKeeper `GET /v1/gatekeeper/health`. |
-| `gatekeeper_route(method, path, body, max_spend_sompi, purpose)` | GateKeeper `POST /v1/gatekeeper/route`: its smart router picks the healthiest, cheapest testnet-10 paid endpoint or KasRelay node and pays by channel voucher, prepaid debit or on-chain payment from GateKeeper's own spend guard (not this session budget). `max_spend_sompi` can only lower `KASGATE_MAX_PRICE_KAS`. The answer must be a well-formed `RouteResult` (`provider_url`, `payment_mode`, `amount_sompi` within the cap, `latency_ms`, `response_sha256`, `data`) or the tool fails. |
+| `gatekeeper_route(method, path, body, max_spend_sompi, purpose)` | GateKeeper `POST /v1/gatekeeper/route`: its smart router picks the healthiest, cheapest testnet-10 paid endpoint or Kaspa node and pays by channel voucher, prepaid debit or on-chain payment from GateKeeper's own spend guard (not this session budget). `max_spend_sompi` can only lower `KASGATE_MAX_PRICE_KAS`. The answer must be a well-formed `RouteResult` (`provider_url`, `payment_mode`, `amount_sompi` within the cap, `latency_ms`, `response_sha256`, `data`) or the tool fails. |
 
 ## Environment
 

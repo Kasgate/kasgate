@@ -58,10 +58,10 @@ Funds never pass through KasGate. Every payment is a single on-chain transaction
 | Output | Receives | Amount |
 | --- | --- | --- |
 | 0 | The merchant's own wallet | The price minus the platform fee |
-| 1 | The platform treasury | `max(ceil(1% of price), 0.2 KAS)` for standard endpoints on `kaspa-exact-v1` and k402; KasRelay endpoints are the exception at 1.5% |
+| 1 | The platform treasury | `max(ceil(1% of price), 0.2 KAS)` for standard endpoints on `kaspa-exact-v1` and k402; Kaspa node endpoints are the exception at 1.5% |
 | 2+ | Change back to the buyer | Only change is allowed here |
 
-For GateKeeper and HTTP 402, the platform fee for standard endpoints is `max(ceil(price x 1%), 0.2 KAS)`, rounded up to a whole sompi. KasRelay endpoints are the exception: they charge 1.5% of metered spend, with the same 0.2 KAS minimum. The 0.2 KAS minimum exists because it is the practical minimum size of a separate fee output on L1.
+For GateKeeper and HTTP 402, the platform fee for standard endpoints is `max(ceil(price x 1%), 0.2 KAS)`, rounded up to a whole sompi. Kaspa node endpoints are the exception: they charge 1.5% of metered spend, with the same 0.2 KAS minimum. The 0.2 KAS minimum exists because it is the practical minimum size of a separate fee output on L1.
 
 - `kaspa-exact-v1`: the fee is included in `amount`, and one transaction sends output 0 to the owner's `payTo` and output 1 to the treasury.
 - k402 `kaspa-utxo`: the payer sends `amount_sompi` plus `facilitator_fee`. The owner's `amount_sompi` includes an identifying amount under 0.01 KAS.

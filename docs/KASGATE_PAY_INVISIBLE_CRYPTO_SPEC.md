@@ -74,6 +74,8 @@ KasGate Pay brings instant Kaspa L1 settlement to everyday commerce without forc
 
 CSV export: `GET /v1/pay/export.csv`. Each order has one order row, followed by one row for each completed refund. The JSON export `GET /v1/pay/export.json` keeps one entry per order.
 
+In the Orders and Bookkeeping CSV exports, `fiat_amount` and `fiat_currency` are the price in the currency the merchant set, for example 5.00 and EUR. Orders without a stored price currency show the USD amount and USD. `gross_fiat_usd` is the order value in USD. All three are empty on refund rows.
+
 Date filters (`from_ts`, `to_ts`, `from` and `to`) use the order creation date, so refunds appear in the period of their order, even when a refund was completed later.
 
 The export includes at most 10000 orders. Refund rows do not count toward this limit, and every completed refund of an included order is exported with it. The `X-KasGate-Export-Truncated` response header is `true` when more orders matched.
