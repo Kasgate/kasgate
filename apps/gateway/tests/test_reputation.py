@@ -331,7 +331,7 @@ async def test_catalog_directory_fields_and_min_score(
     for i in range(5):
         await add_calls(sessionmaker, seeded, payer(i), 4)
     await add_calls(sessionmaker, newbie, PAYER_ADDRESS, 3)
-    await recompute_reputation(sessionmaker)
+    await recompute_reputation(sessionmaker, now=NOW)
 
     page = (await client.get("/v1/catalog")).json()
     items = {item["slug"]: item for item in page["items"]}
