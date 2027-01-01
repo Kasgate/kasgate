@@ -113,7 +113,7 @@ export const DOCS_GUIDES: readonly DocsGuideEntry[] = [
     slug: "kasrelay",
     href: "/docs/kasrelay",
     title: "Selling Kaspa node access",
-    shortTitle: "KasRelay",
+    shortTitle: "Kaspa nodes",
     group: "developers",
     summary: "List your Kaspa node as a paid endpoint, publish live node health to buyers, and review pricing abuse resistance badges and dispute rules.",
     keywords: ["kasrelay", "node", "rpc", "grpc", "pricing abuse", "disputes", "health"],
@@ -142,7 +142,7 @@ export const DOCS_GUIDES: readonly DocsGuideEntry[] = [
     title: "Covenant upgrades",
     shortTitle: "Covenants",
     group: "developers",
-    summary: "Streaming micro call vaults, KasRelay node staking vaults, and covenant bound KAS compute credit vouchers on " + (IS_TESTNET ? "Testnet 10" : "Testnet 10 (preview)") + ".",
+    summary: "Streaming micro call vaults, Kaspa node staking vaults, and covenant bound KAS compute credit vouchers on " + (IS_TESTNET ? "Testnet 10" : "Testnet 10 (preview)") + ".",
     keywords: ["covenants", "vaults", "staking", "vouchers", "kcc20", "testnet"],
   },
   {

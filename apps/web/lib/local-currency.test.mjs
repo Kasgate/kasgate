@@ -8,6 +8,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
+  FIAT_CURRENCY_META,
   SUPPORTED_FIAT_CURRENCIES,
   STABLECOIN_USD_PEG_NOTE,
   formatFiatDisplay,
@@ -18,6 +19,7 @@ import {
   PAY_ORDER_REFUND_EXPORT_COLUMNS,
   payOrderExportRowsWithRefunds,
   sanitizeGatewayCsv,
+  toCsv,
 } from "./csv-export.ts";
 import { checkCreatePaymentLinkBody } from "./pay-links.ts";
 import { checkCreatePosChargeBody } from "./pos.ts";
@@ -28,10 +30,10 @@ import { resolveRefundStatus } from "./buyer-receipt.ts";
 
 const webRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
-test("shared fiat and KAS formatter supports all 13 currencies and exact 8 decimal KAS", () => {
+test("shared fiat and KAS formatter supports all 14 currencies and exact 8 decimal KAS", () => {
   assert.deepEqual(
     [...SUPPORTED_FIAT_CURRENCIES],
-    ["USD", "EUR", "GBP", "CAD", "AUD", "JPY", "CHF", "NZD", "SGD", "HKD", "SEK", "NOK", "DKK"],
+    ["USD", "EUR", "GBP", "CAD", "AUD", "JPY", "CHF", "NZD", "SGD", "HKD", "SEK", "NOK", "DKK", "RON"],
   );
   assert.equal(formatFiatDisplay("25", "EUR"), "€25.00 EUR");
   assert.equal(formatFiatDisplay("3500", "JPY"), "¥3500 JPY");
@@ -52,7 +54,7 @@ test("shared fiat and KAS formatter supports all 13 currencies and exact 8 decim
   assert.equal(validateFiatPriceInput("25.50", "EUR").ok, true);
 });
 
-test("merchant filing_currency helpers and validators accept all 13 currencies", () => {
+test("merchant filing_currency helpers and validators accept all 14 currencies", () => {
   assert.equal(readFilingCurrency({ filing_currency: "EUR" }), "EUR");
   assert.equal(readFilingCurrency({ filing_currency: undefined }), null);
   assert.deepEqual(buildFilingCurrencyUpdate("JPY"), { filing_currency: "JPY" });
@@ -351,4 +353,71 @@ test("preview has no fallback rate when the gateway quote is unavailable or inva
   assert.match(preview, /usdOnlyPreview\(usd\)/);
   assert.doesNotMatch(preview, /PREVIEW_USD_PER_UNIT|PREVIEW_USD_PER_KAS|ILLUSTRATIVE_USD_PER_KAS|illustrative/i);
   assert.equal(previewCurrency("XXX"), null);
+});
+
+test("RON pricing, formatting, filing settings and Period & tax export", () => {
+  assert.deepEqual(
+    { ...FIAT_CURRENCY_META.RON },
+    { code: "RON", symbol: "lei", name: "Romanian Leu", decimals: 2 },
+  );
+  assert.equal(formatFiatDisplay("12.5", "RON"), "12.50 lei RON");
+  assert.equal(validateFiatPriceInput("12.5", "RON").ok, true);
+  assert.equal(validateFiatPriceInput("12.555", "RON").ok, false);
+  assert.equal(readFilingCurrency({ filing_currency: "RON" }), "RON");
+  assert.deepEqual(buildFilingCurrencyUpdate("RON"), { filing_currency: "RON" });
+
+  const link = checkCreatePaymentLinkBody({
+    title: "Coffee",
+    amount_mode: "fixed",
+    fiat_amount: "12.50",
+    fiat_currency: "RON",
+    settlement_asset: "KAS",
+  });
+  assert.equal(link.ok, true);
+
+  const session = checkCreateSessionRequest({
+    merchant_id: "merch_1",
+    fiat_amount: "12.50",
+    fiat_currency: "RON",
+    settlement_asset: "KAS",
+    settlement_chain: "kaspa",
+    settlement_address: "kaspatest:qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqhqrxplya",
+  });
+  assert.equal(session.ok, true);
+
+  const autoJs = kasgatePayAutoJs("kaspa:mainnet");
+  assert.match(autoJs, /"NOK", "DKK", "RON"/);
+  assert.match(autoJs, /if \(c === "RON"\) return str \+ " lei RON";/);
+
+  const rows = payOrderExportRowsWithRefunds([
+    {
+      session_id: "pay_11111111111111111111111111111111",
+      reconciliation_status: "reconciled",
+      amount_usd: "10.00",
+      kas_amount: "100.00000000",
+      kas_usd_rate: "0.10000000",
+      filing_currency: "RON",
+      kas_filing_rate_at_sale: "0.50000000",
+      refunds: [
+        {
+          refund_id: "ref_1",
+          status: "completed",
+          asset: "KAS",
+          refund_kas: "2.00000000",
+          refund_kas_usd_rate: "0.12500000",
+          refund_usd_value: "0.25",
+          kas_filing_rate_at_refund: "0.62500000",
+          completed_at: "2027-01-01T00:00:00Z",
+          tx_hash: "a".repeat(64),
+        },
+      ],
+    },
+  ]);
+  assert.equal(PAY_ORDER_REFUND_EXPORT_COLUMNS.length, 32);
+  const csv = toCsv(PAY_ORDER_REFUND_EXPORT_COLUMNS, rows);
+  const lines = sanitizeGatewayCsv(csv).trim().split(/\r?\n/);
+  assert.ok(lines[0].endsWith("filing_currency,kas_filing_rate_at_sale,kas_filing_rate_at_refund"));
+  assert.ok(lines[1].endsWith("RON,0.50000000,"));
+  assert.ok(lines[2].endsWith("RON,,0.62500000"));
+  assert.equal(sanitizeGatewayCsv(csv), sanitizeGatewayCsv(sanitizeGatewayCsv(csv)));
 });

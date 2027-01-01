@@ -256,7 +256,7 @@ check( 'USD webhook still verifies amount_usd', 1 === $GLOBALS['kg_order']->comp
 check( 'USD webhook does not read the payment link', 1 === count( $GLOBALS['kg_requests'] ) );
 
 // Every supported currency.
-$supported = array( 'USD', 'EUR', 'GBP', 'CAD', 'AUD', 'JPY', 'CHF', 'NZD', 'SGD', 'HKD', 'SEK', 'NOK', 'DKK' );
+$supported = array( 'USD', 'EUR', 'GBP', 'CAD', 'AUD', 'JPY', 'CHF', 'NZD', 'SGD', 'HKD', 'SEK', 'NOK', 'DKK', 'RON' );
 check( 'supported currency list matches the gateway', $supported === KasGate_Pay_WC_Gateway::SUPPORTED_CURRENCIES );
 foreach ( $supported as $currency ) {
 	$total    = 'JPY' === $currency ? '1500' : '12.5';

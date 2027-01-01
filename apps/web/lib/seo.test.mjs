@@ -700,29 +700,29 @@ test("KasRelay is presented as live with its 1.5% fee across the homepage, quick
   const relayCard = relay.slice(0, relay.indexOf("] as const"));
   assert.ok(relayCard.includes('badge: "LIVE"'), "KasRelay card badge is LIVE");
   assert.ok(relayCard.includes('badgeClass: "border-[#6bb5a3] bg-[#6bb5a3] text-[#0a1412]"'), "KasRelay card uses the same green LIVE badge style");
-  assert.ok(relayCard.includes("1.5% KasRelay fee"), "KasRelay card names the live 1.5% fee");
+  assert.ok(relayCard.includes("1.5% Kaspa node fee"), "KasRelay card names the live 1.5% fee");
   assert.ok(!/V2 COMING SOON|coming soon/i.test(home), "no stale coming soon copy on the homepage");
   assert.ok(!/\bv2\b/i.test(relayCard), "no v2 label on the KasRelay card");
 
   const feeStart = home.indexOf("data-fee-kasrelay");
   const fee = home.slice(feeStart, home.indexOf("</dd>", feeStart));
-  assert.ok(fee.includes("1.5%"), "homepage KasRelay fee strip shows 1.5%");
-  assert.ok(!/coming soon/i.test(fee), "homepage KasRelay fee strip has no coming soon");
+  assert.ok(fee.includes("1.5%"), "homepage Kaspa node fee strip shows 1.5%");
+  assert.ok(!/coming soon/i.test(fee), "homepage Kaspa node fee strip has no coming soon");
 
   const quickstart = readSrc("app/quickstart/page.tsx");
-  assert.ok(quickstart.includes('<span className="text-zinc-200">KasRelay:</span> 1.5%.'), "quickstart lists KasRelay at 1.5%");
+  assert.ok(quickstart.includes('<span className="text-zinc-200">Kaspa nodes:</span> 1.5%.'), "quickstart lists KasRelay at 1.5%");
 
   const fees = readSrc("app/legal/fees/page.tsx");
   assert.ok(!fees.includes("not live yet, such as KasRelay"), "fees page no longer calls KasRelay not live");
-  assert.ok(/KasRelay node calls[^<]*1\.5% platform fee/.test(fees), "fees page states the live 1.5% KasRelay fee");
+  assert.ok(/Kaspa node calls[^<]*1\.5% platform fee/.test(fees), "fees page states the live 1.5% Kaspa node fee");
 
   const kasrelayDocs = readSrc("app/docs/kasrelay/page.tsx");
-  assert.ok(kasrelayDocs.includes("KasRelay is live on"), "KasRelay docs say KasRelay is live");
-  assert.ok(kasrelayDocs.includes("1.5% KasRelay platform fee"), "KasRelay docs state the 1.5% fee");
+  assert.ok(kasrelayDocs.includes("Paid Kaspa node access is live on"), "KasRelay docs say KasRelay is live");
+  assert.ok(kasrelayDocs.includes("1.5% Kaspa node platform fee"), "KasRelay docs state the 1.5% fee");
   assert.ok(!/launches\s+after the Beta|standard 1\.0%/.test(kasrelayDocs), "KasRelay docs drop the future tier copy");
 
   const docsIndex = readSrc("app/docs/page.tsx");
-  assert.ok(docsIndex.includes("KasRelay is live, and paid node calls use the 1.5% KasRelay fee."), "docs index lists KasRelay as live");
+  assert.ok(docsIndex.includes("Paid Kaspa node access is live, and paid node calls use the 1.5% Kaspa node fee."), "docs index lists KasRelay as live");
 
   for (const [name, src] of [["homepage", home], ["quickstart", quickstart], ["fees", fees], ["kasrelay docs", kasrelayDocs], ["docs index", docsIndex]]) {
     assert.ok(!/coming soon/i.test(src), name + " has no coming soon copy");
@@ -731,7 +731,7 @@ test("KasRelay is presented as live with its 1.5% fee across the homepage, quick
 
   for (const isTestnet of [false, true]) {
     const llms = llmsTxt(isTestnet);
-    assert.ok(llms.includes("/docs/kasrelay: Selling Kaspa node access (KasRelay): live, paid node calls use the 1.5% KasRelay fee"), "llms.txt lists KasRelay as live");
+    assert.ok(llms.includes("/docs/kasrelay: Selling Kaspa node access: live, paid node calls use the 1.5% Kaspa node fee"), "llms.txt lists KasRelay as live");
     assert.ok(!/coming soon/i.test(llms), "llms.txt has no coming soon copy");
     assert.doesNotMatch(llms, FORBIDDEN);
   }

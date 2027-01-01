@@ -1570,6 +1570,12 @@ def csv_row(order: PayOrder, refunds: Sequence[PayRefund], settlement: Stablecoi
     hashes = ";".join(r.tx_hash for r in refunds if r.status == PAY_REFUND_COMPLETED and r.tx_hash)
     three = three_hash_fields(order, settlement)
     bookkeeping = bookkeeping_fields(order, settlement)
+    # CSV carries the price as quoted to the buyer; gross_fiat_usd keeps the USD value.
+    if order.price_currency and order.fiat_amount is not None:
+        from app.fiat_fx import fiat_str
+
+        bookkeeping["fiat_amount"] = fiat_str(order.fiat_amount, order.price_currency)
+        bookkeeping["fiat_currency"] = order.price_currency
     filing = order_filing_fields(order)
     if settlement is None and bookkeeping["settled_amount"] is not None:
         bookkeeping["settled_amount"] = _csv_kas(order.net_settlement_sompi)

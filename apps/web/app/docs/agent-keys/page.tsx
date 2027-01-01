@@ -45,7 +45,7 @@ const WHY: { title: string; code: string | null; body: string }[] = [
   {
     title: "Optional seller allowlist and tags",
     code: "--allowed-slugs, --tags",
-    body: "Directory slugs the agent sub key may pay, and optional KasRelay tags. Calls outside the scope are refused.",
+    body: "Directory slugs the agent sub key may pay, and optional Kaspa node tags. Calls outside the scope are refused.",
   },
   {
     title: "Instant revocation",
@@ -143,7 +143,7 @@ export default function AgentKeysDocsPage() {
         <dt className="min-w-0">
           <code className="break-all font-mono text-zinc-300">--tags</code>
         </dt>
-        <dd className="min-w-0 text-zinc-400">Optional comma separated list of KasRelay tags.</dd>
+        <dd className="min-w-0 text-zinc-400">Optional comma separated list of Kaspa node tags.</dd>
         <dt className="min-w-0">
           <code className="break-all font-mono text-zinc-300">--network</code>
         </dt>

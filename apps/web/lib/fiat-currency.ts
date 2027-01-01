@@ -18,6 +18,7 @@ export const SUPPORTED_FIAT_CURRENCIES = [
   "SEK",
   "NOK",
   "DKK",
+  "RON",
 ] as const;
 
 export type FiatCurrency = (typeof SUPPORTED_FIAT_CURRENCIES)[number];
@@ -43,6 +44,7 @@ export const FIAT_CURRENCY_META: Readonly<Record<FiatCurrency, FiatCurrencyMeta>
   SEK: { code: "SEK", symbol: "kr ", name: "Swedish Krona", decimals: 2 },
   NOK: { code: "NOK", symbol: "kr ", name: "Norwegian Krone", decimals: 2 },
   DKK: { code: "DKK", symbol: "kr ", name: "Danish Krone", decimals: 2 },
+  RON: { code: "RON", symbol: "lei", name: "Romanian Leu", decimals: 2 },
 };
 
 export const FIAT_CURRENCY_OPTIONS: readonly FiatCurrencyMeta[] = SUPPORTED_FIAT_CURRENCIES.map(
@@ -87,6 +89,7 @@ export function formatFiatDisplay(amount: string | number | null | undefined, cu
     if (meta.code === "USD" || meta.code === "EUR" || meta.code === "GBP" || meta.code === "JPY") {
       return meta.symbol + formatted + " " + meta.code;
     }
+    if (meta.code === "RON") return formatted + " lei " + meta.code;
     return formatted + " " + meta.code;
   }
   return num.toFixed(2) + " " + raw;

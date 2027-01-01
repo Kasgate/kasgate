@@ -1544,9 +1544,9 @@ paths:
       operationId: getFeeSchedule
       summary: Get the fee schedule
       description: 'The public fee schedule. On every network, standard HTTP 402 endpoints always charge 1.0 %,
-        rounded up to a whole sompi, with a minimum fee of 0.2 KAS. KasRelay charges 1.5 % with the same minimum.
+        rounded up to a whole sompi, with a minimum fee of 0.2 KAS. Kaspa node endpoints charge 1.5 % with the same minimum.
         An absent X-KasGate-Fee-Version header, or the value 1 or 2, returns a challenge with extra.feeVersion = 2
-        and extra.feeBps (100 for standard endpoints, 150 for KasRelay); its response carries X-KasGate-Fee-Version: 2.
+        and extra.feeBps (100 for standard endpoints, 150 for Kaspa node endpoints); its response carries X-KasGate-Fee-Version: 2.
         Any other header value is refused with 400 unsupported_fee_version.'
       security: []
       responses:
@@ -2901,7 +2901,7 @@ paths:
           type: string
       responses:
         '200':
-          description: 'CSV columns: timestamp_utc,session_id,order_id,invoice_id,reconciliation_status,asset_rail,gross_fiat_usd,kas_amount,kas_usd_spot_rate,platform_fee_kas,platform_fee_usd,net_settlement_kas,net_settlement_usd,kas_tx_id,settlement_tx_hash,receipt_id,refund_count,refunded_kas,refunded_usd,refund_tx_hashes,demo,merchant_authenticated,settlement_mode (the last three appended after the original 20 columns; demo and merchant_authenticated are true|false, settlement_mode is l1 or tn10_sandbox). The remaining columns follow in this order: rail,provider,buyer_kas_txid,swap_tx_hash,merchant_stablecoin_tx_hash,created_at,confirmed_at,fiat_amount,fiat_currency,settlement_asset,settled_amount,exchange_rate_snapshot,kaspa_tx_hash,bookkeeping_settlement_tx_hash,row_type,refund_id,refund_txid,refund_kas,refund_date_utc,refund_asset,refund_asset_amount,refund_kas_usd_rate,refund_usd_value,filing_currency,kas_filing_rate_at_sale,kas_filing_rate_at_refund. row_type is order or refund. refund_id is the individual refund id; refund_txid is the refund payout transaction id; refund_kas is the individual refund amount in KAS with 8 decimals; refund_date_utc is the UTC completion time of the refund; refund_asset is the refunded asset (KAS, USDC or USDT); refund_asset_amount is the exact amount in refund_asset, with 8 decimals for KAS and 6 decimals for USDC and USDT. Each refund row is linked to its order by session_id and order_id. All individual refund columns are empty on order rows, which retain the existing refund summary columns. refund_kas_usd_rate is the USD per KAS captured at refund completion, with 8 decimals; refund_usd_value is the KAS refund amount multiplied by that rate, or the USDC or USDT asset amount, with 2 decimals. Both are empty when no completion rate was stored. Only completed refunds produce refund rows. filing_currency is the merchant filing currency snapshotted on the order. kas_filing_rate_at_sale and kas_filing_rate_at_refund are filing currency per KAS, filled on order rows and completed refund rows respectively. Earlier orders stay blank.'
+          description: 'CSV columns: timestamp_utc,session_id,order_id,invoice_id,reconciliation_status,asset_rail,gross_fiat_usd,kas_amount,kas_usd_spot_rate,platform_fee_kas,platform_fee_usd,net_settlement_kas,net_settlement_usd,kas_tx_id,settlement_tx_hash,receipt_id,refund_count,refunded_kas,refunded_usd,refund_tx_hashes,demo,merchant_authenticated,settlement_mode (the last three appended after the original 20 columns; demo and merchant_authenticated are true|false, settlement_mode is l1 or tn10_sandbox). The remaining columns follow in this order: rail,provider,buyer_kas_txid,swap_tx_hash,merchant_stablecoin_tx_hash,created_at,confirmed_at,fiat_amount,fiat_currency,settlement_asset,settled_amount,exchange_rate_snapshot,kaspa_tx_hash,bookkeeping_settlement_tx_hash,row_type,refund_id,refund_txid,refund_kas,refund_date_utc,refund_asset,refund_asset_amount,refund_kas_usd_rate,refund_usd_value,filing_currency,kas_filing_rate_at_sale,kas_filing_rate_at_refund. row_type is order or refund. fiat_amount and fiat_currency are the price in the currency the merchant set, for example 5.00 and EUR; orders without a stored price currency show the USD amount and USD. gross_fiat_usd is the order value in USD. These columns are empty on refund rows. refund_id is the individual refund id; refund_txid is the refund payout transaction id; refund_kas is the individual refund amount in KAS with 8 decimals; refund_date_utc is the UTC completion time of the refund; refund_asset is the refunded asset (KAS, USDC or USDT); refund_asset_amount is the exact amount in refund_asset, with 8 decimals for KAS and 6 decimals for USDC and USDT. Each refund row is linked to its order by session_id and order_id. All individual refund columns are empty on order rows, which retain the existing refund summary columns. refund_kas_usd_rate is the USD per KAS captured at refund completion, with 8 decimals; refund_usd_value is the KAS refund amount multiplied by that rate, or the USDC or USDT asset amount, with 2 decimals. Both are empty when no completion rate was stored. Only completed refunds produce refund rows. filing_currency is the merchant filing currency snapshotted on the order. kas_filing_rate_at_sale and kas_filing_rate_at_refund are filing currency per KAS, filled on order rows and completed refund rows respectively. Earlier orders stay blank.'
           content:
             text/csv:
               schema:
@@ -7679,7 +7679,7 @@ components:
         ``amount_sompi`` is the merchant output only; ``facilitator_fee.sompi`` is the exact KasGate fee for the offer total
 
         ``amount_sompi + facilitator_fee.sompi``: 1% of the total, rounded up to a whole sompi, with a minimum of
-        0.2 KAS (KasRelay endpoints: 1.5%). The total is at least
+        0.2 KAS (Kaspa node endpoints: 1.5%). The total is at least
 
         ``3 * MIN_OUTPUT_SOMPI`` (0.6 KAS).'
       properties:
@@ -8350,6 +8350,7 @@ components:
           - SEK
           - NOK
           - DKK
+          - RON
           default: USD
           description: 'Currency the merchant files taxes in. Default: USD.'
       required:
@@ -8396,6 +8397,7 @@ components:
           - SEK
           - NOK
           - DKK
+          - RON
           description: 'Currency the merchant files taxes in. Omit this field to keep the current setting. Any other value, including null, returns 422.'
     PayRefundConfirmRequest:
       additionalProperties: false
@@ -9198,7 +9200,7 @@ components:
       description: 'Metadata specific to the scheme and locked into the challenge. kasUsdRate and quotedAt (both or neither)
         are present on USD priced quotes. feeVersion and feeBps (both or neither) are present on every newly issued
         challenge on every network. The gateway always issues feeVersion = 2, with feeBps = 100 for standard
-        endpoints and 150 for KasRelay.
+        endpoints and 150 for Kaspa node endpoints.
         Clients validate feeBps and refuse a challenge outside 0..150.'
       minProperties: 2
       properties:
@@ -9238,7 +9240,7 @@ components:
           type: object
         kasrelay:
           additionalProperties: true
-          description: Live KasRelay rate (1.5 % of metered spend, minimum fee output 0.2 KAS).
+          description: Live Kaspa node rate (1.5 % of metered spend, minimum fee output 0.2 KAS).
           type: object
         min_vault_close_sompi:
           type: integer
@@ -10544,7 +10546,7 @@ components:
         response_bytes:
           type: integer
           minimum: 0
-          description: Exact response body byte count (present on KasRelay kaspa-node proof-of-delivery receipts)
+          description: Exact response body byte count (present on Kaspa node proof-of-delivery receipts)
         response_sha256:
           type: string
           pattern: ^[0-9a-f]{64}$

@@ -12,7 +12,7 @@ Accept **KAS, USDC, and USDT** payments in your WooCommerce store through the ho
 
 - WordPress 6.2+ and PHP 8.1+
 - WooCommerce 8.2+
-- A store currency supported by KasGate Pay: USD, EUR, GBP, CAD, AUD, JPY, CHF, NZD, SGD, HKD, SEK, NOK and DKK
+- A store currency supported by KasGate Pay: USD, EUR, GBP, CAD, AUD, JPY, CHF, NZD, SGD, HKD, SEK, NOK, DKK and RON
 - A KasGate merchant account with a merchant API key (`kg_...`)
 - HTTPS on your store (required for webhook delivery)
 

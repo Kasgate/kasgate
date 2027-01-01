@@ -244,7 +244,7 @@ if ( ! class_exists( 'KasGate_Pay_Api_Client' ) ) {
 				return array( 'ok' => false, 'status' => 0, 'data' => null, 'error' => 'invalid_slug' );
 			}
 			$fiat_currency = strtoupper( trim( $fiat_currency ) );
-			if ( ! in_array( $fiat_currency, array( 'USD', 'EUR', 'GBP', 'CAD', 'AUD', 'JPY', 'CHF', 'NZD', 'SGD', 'HKD', 'SEK', 'NOK', 'DKK' ), true ) ) {
+			if ( ! in_array( $fiat_currency, array( 'USD', 'EUR', 'GBP', 'CAD', 'AUD', 'JPY', 'CHF', 'NZD', 'SGD', 'HKD', 'SEK', 'NOK', 'DKK', 'RON' ), true ) ) {
 				return array( 'ok' => false, 'status' => 0, 'data' => null, 'error' => 'unsupported_currency' );
 			}
 			if ( 'USD' === $fiat_currency ) {
