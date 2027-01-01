@@ -1544,9 +1544,9 @@ paths:
       operationId: getFeeSchedule
       summary: Get the fee schedule
       description: 'The public fee schedule. On every network, standard HTTP 402 endpoints always charge 1.0 %,
-        rounded up to a whole sompi, with a minimum fee of 0.2 KAS. Kaspa node endpoints charge 1.5 % with the same minimum.
+        rounded up to a whole sompi, with a minimum fee of 0.2 KAS. KasRelay charges 1.5 % with the same minimum.
         An absent X-KasGate-Fee-Version header, or the value 1 or 2, returns a challenge with extra.feeVersion = 2
-        and extra.feeBps (100 for standard endpoints, 150 for Kaspa node endpoints); its response carries X-KasGate-Fee-Version: 2.
+        and extra.feeBps (100 for standard endpoints, 150 for KasRelay); its response carries X-KasGate-Fee-Version: 2.
         Any other header value is refused with 400 unsupported_fee_version.'
       security: []
       responses:
@@ -7679,7 +7679,7 @@ components:
         ``amount_sompi`` is the merchant output only; ``facilitator_fee.sompi`` is the exact KasGate fee for the offer total
 
         ``amount_sompi + facilitator_fee.sompi``: 1% of the total, rounded up to a whole sompi, with a minimum of
-        0.2 KAS (Kaspa node endpoints: 1.5%). The total is at least
+        0.2 KAS (KasRelay endpoints: 1.5%). The total is at least
 
         ``3 * MIN_OUTPUT_SOMPI`` (0.6 KAS).'
       properties:
@@ -9233,7 +9233,7 @@ components:
       description: 'Metadata specific to the scheme and locked into the challenge. kasUsdRate and quotedAt (both or neither)
         are present on USD priced quotes. feeVersion and feeBps (both or neither) are present on every newly issued
         challenge on every network. The gateway always issues feeVersion = 2, with feeBps = 100 for standard
-        endpoints and 150 for Kaspa node endpoints.
+        endpoints and 150 for KasRelay.
         Clients validate feeBps and refuse a challenge outside 0..150.'
       minProperties: 2
       properties:
@@ -9273,7 +9273,7 @@ components:
           type: object
         kasrelay:
           additionalProperties: true
-          description: Live Kaspa node rate (1.5 % of metered spend, minimum fee output 0.2 KAS).
+          description: Live KasRelay rate (1.5 % of metered spend, minimum fee output 0.2 KAS).
           type: object
         min_vault_close_sompi:
           type: integer
@@ -10579,7 +10579,7 @@ components:
         response_bytes:
           type: integer
           minimum: 0
-          description: Exact response body byte count (present on Kaspa node proof-of-delivery receipts)
+          description: Exact response body byte count (present on KasRelay kaspa-node proof-of-delivery receipts)
         response_sha256:
           type: string
           pattern: ^[0-9a-f]{64}$

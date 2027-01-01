@@ -23,7 +23,7 @@ const PILLARS = [
   {
     icon: Compass,
     title: "Autonomous Smart Router",
-    body: `Selects the healthiest, cheapest ${IS_TESTNET ? "testnet-10" : "mainnet"} paid endpoint or Kaspa node within your per-call cap, paying by channel voucher, prepaid debit, or on-chain.`,
+    body: `Selects the healthiest, cheapest ${IS_TESTNET ? "testnet-10" : "mainnet"} paid endpoint or KasRelay node within your per-call cap, paying by channel voucher, prepaid debit, or on-chain.`,
   },
   {
     icon: Radio,

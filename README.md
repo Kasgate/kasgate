@@ -6,6 +6,12 @@
 
 Kaspa Mainnet is live, and Testnet 10 remains publicly available at https://testnet.kasgate.app. Testers should start at `/beta` on the site (KasWare, the official TN-10 faucet, registering an API, the buyer SDK, and how to report bugs) and follow [test plan](docs/beta/TEST_PLAN.md). Operators bringing up the public stack should follow [docs/DEPLOY.md](docs/DEPLOY.md).
 
+## Release 3
+
+* **Local currency pricing:** Merchants can set prices in USD, EUR, GBP, CAD, AUD, JPY, CHF, NZD, SGD, HKD, SEK, NOK, DKK and RON. Each quote locks the exchange rate for 900 seconds. Stablecoin payouts stay pegged to USD.
+* **Filing currency:** Merchants can choose any of the same currencies in their settings for their tax records. USD is the default.
+* **CSV rates:** Completed refunds record the USD per KAS rate when the refund completed in `refund_kas_usd_rate` and the refund value in `refund_usd_value`. `filing_currency` records the filing currency for the order, with the filing currency per KAS at sale in `kas_filing_rate_at_sale` and at refund completion in `kas_filing_rate_at_refund`.
+
 ## How it works
 
 1. A merchant signs in with a Kaspa wallet (KasWare), registers an upstream API URL and sets a price in KAS or USD. USD prices are converted to KAS at challenge time from a fail-closed multi-source oracle, and the sompi amount is locked so it cannot change between the 402 and payment.
@@ -58,10 +64,10 @@ Funds never pass through KasGate. Every payment is a single on-chain transaction
 | Output | Receives | Amount |
 | --- | --- | --- |
 | 0 | The merchant's own wallet | The price minus the platform fee |
-| 1 | The platform treasury | `max(ceil(1% of price), 0.2 KAS)` for standard endpoints on `kaspa-exact-v1` and k402; Kaspa node endpoints are the exception at 1.5% |
+| 1 | The platform treasury | `max(ceil(1% of price), 0.2 KAS)` for standard endpoints on `kaspa-exact-v1` and k402; KasRelay endpoints are the exception at 1.5% |
 | 2+ | Change back to the buyer | Only change is allowed here |
 
-For GateKeeper and HTTP 402, the platform fee for standard endpoints is `max(ceil(price x 1%), 0.2 KAS)`, rounded up to a whole sompi. Kaspa node endpoints are the exception: they charge 1.5% of metered spend, with the same 0.2 KAS minimum. The 0.2 KAS minimum exists because it is the practical minimum size of a separate fee output on L1.
+For GateKeeper and HTTP 402, the platform fee for standard endpoints is `max(ceil(price x 1%), 0.2 KAS)`, rounded up to a whole sompi. KasRelay endpoints are the exception: they charge 1.5% of metered spend, with the same 0.2 KAS minimum. The 0.2 KAS minimum exists because it is the practical minimum size of a separate fee output on L1.
 
 - `kaspa-exact-v1`: the fee is included in `amount`, and one transaction sends output 0 to the owner's `payTo` and output 1 to the treasury.
 - k402 `kaspa-utxo`: the payer sends `amount_sompi` plus `facilitator_fee`. The owner's `amount_sompi` includes an identifying amount under 0.01 KAS.

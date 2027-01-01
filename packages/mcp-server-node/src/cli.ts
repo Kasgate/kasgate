@@ -176,7 +176,7 @@ function helpText(): string {
     "  --daily-cap <kas>                              Rolling 24h spending cap in KAS",
     "  --expires-in <duration>                        Lifetime (e.g. 12h, 7d, 30m)",
     "  --allowed-slugs <slug1,slug2>                  Optional comma-separated seller slug allowlist",
-    "  --tags <tag1,tag2>                             Optional comma-separated Kaspa node tags",
+    "  --tags <tag1,tag2>                             Optional comma-separated KasRelay tags",
     "",
   ].join("\n");
 }

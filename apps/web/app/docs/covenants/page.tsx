@@ -9,8 +9,8 @@ import { pageMetadata } from "@/lib/seo";
 
 export const metadata: Metadata = pageMetadata({ title: IS_TESTNET ? "Covenant upgrades (Testnet)" : "Covenant upgrades (Testnet 10 only)",
   description: IS_TESTNET
-    ? "Streaming micro-call vaults, Kaspa node staking vaults and covenant-bound KAS compute-credit vouchers on Kaspa testnet-10. KAS only, non-custodial."
-    : "Streaming micro-call vaults, Kaspa node staking vaults and covenant bound KAS compute credit vouchers. Available on Kaspa Testnet 10 only until Mainnet covenant activation. KAS only, non custodial.", path: "/docs/covenants" });
+    ? "Streaming micro-call vaults, KasRelay node staking vaults and covenant-bound KAS compute-credit vouchers on Kaspa testnet-10. KAS only, non-custodial."
+    : "Streaming micro-call vaults, KasRelay node staking vaults and covenant bound KAS compute credit vouchers. Available on Kaspa Testnet 10 only until Mainnet covenant activation. KAS only, non custodial.", path: "/docs/covenants" });
 
 /** Rendered per request (the gateway fetch inside keeps a one minute data cache), so a build never bakes in fallback values. */
 export const dynamic = "force-dynamic";
@@ -268,7 +268,7 @@ export default async function CovenantsDocsPage() {
         )}
       </div>
       <p className="mt-4 text-zinc-400">
-        Three SilverScript covenants move more of a KasGate payment into Kaspa script itself: streaming micro-call vaults, Kaspa node staking vaults and
+        Three SilverScript covenants move more of a KasGate payment into Kaspa script itself: streaming micro-call vaults, KasRelay node staking vaults and
         covenant bound compute credit vouchers. {IS_TESTNET ? "Everything here runs on Kaspa testnet-10, is priced in free test KAS that has no value, and is non-custodial." : "Covenant features are available on Testnet 10 only until Mainnet covenant activation, so the examples below call the Testnet 10 gateway. Everything here is priced in KAS and is non custodial."}
         The gateway is a registry and verifier: it holds no key, and it never builds, signs or submits a transaction.
       </p>
@@ -348,11 +348,11 @@ export default async function CovenantsDocsPage() {
         <CodeBlock title="shell · /v1/covenants/streaming/*" code={networkSample(streamingExample(f))} />
       </div>
 
-      <h2 id="staking" className="mt-10 scroll-mt-20 text-xl font-medium text-zinc-100">2. Kaspa node staking vaults</h2>
+      <h2 id="staking" className="mt-10 scroll-mt-20 text-xl font-medium text-zinc-100">2. KasRelay node staking vaults</h2>
       <p className="mt-3 text-sm text-zinc-400">
         A{" "}
         <Link href="/docs/kasrelay" className="text-kas-400 hover:underline">
-          Kaspa nodes
+          KasRelay
         </Link>{" "}
         operator can lock KAS against a node key to show it has something to lose. The rules live in the script, with no admin key and no custody by KasGate:
       </p>

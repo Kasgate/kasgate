@@ -531,9 +531,9 @@ function renderGuideMarkdown(slug: string, env: NetEnv): string | null {
 
     case "kasrelay":
       return [
-        "# Selling Kaspa Node Access with KasGate (" + env.networkName + ")",
+        "# Selling Kaspa Node Access with KasRelay (" + env.networkName + ")",
         "",
-        "List your Kaspa node as a paid endpoint, publish live block sync health badges to buyers, and earn KAS per call (1.5% Kaspa node protocol fee).",
+        "List your Kaspa node as a paid endpoint, publish live block sync health badges to buyers, and earn KAS per call (1.5% KasRelay protocol fee).",
         "",
         "## Pricing Abuse Resistance",
         "",
@@ -577,7 +577,7 @@ function renderGuideMarkdown(slug: string, env: NetEnv): string | null {
       return [
         "# Covenant Upgrades (Testnet 10 Only)",
         "",
-        "KasGate covenant upgrades cover streaming micro call vaults, Kaspa node staking vaults, and covenant bound compute credit vouchers.",
+        "KasGate covenant upgrades cover streaming micro call vaults, KasRelay node staking vaults, and covenant bound compute credit vouchers.",
         "",
         "## Availability",
         "",

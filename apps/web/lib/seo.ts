@@ -172,7 +172,7 @@ const DOC_PAGES: readonly (readonly [string, string])[] = [
   ["/docs/directory", "Directory categories and self hosted utility pack: URL screenshots, PDF to Markdown, domain security, RSS to JSON, page metadata"],
   ["/docs/kaspa-l1", "Real time Kaspa L1 UTXO webhooks (HMAC SHA256 signed) and pay per call Kaspa L1 APIs"],
   ["/docs/covenants", "Covenant upgrades"],
-  ["/docs/kasrelay", "Selling Kaspa node access: live, paid node calls use the 1.5% Kaspa node fee, plus pricing abuse resistance"],
+  ["/docs/kasrelay", "Selling Kaspa node access (KasRelay): live, paid node calls use the 1.5% KasRelay fee, plus pricing abuse resistance"],
   ["/docs/zk-receipts", "ZK receipts trial (local dry run)"],
 ];
 

@@ -49,7 +49,7 @@ const FOOTER_GROUPS_ALL: readonly { title: string; links: readonly NavLink[] }[]
       { href: "/gatekeeper", label: "GateKeeper" },
       { href: "/merchants", label: "Merchants" },
       { href: "/directory", label: "Directory" },
-      { href: "/docs/kasrelay", label: "Kaspa nodes" },
+      { href: "/docs/kasrelay", label: "KasRelay" },
       { href: "/beta", label: "Testnet" },
       { href: COUNTERPART_ORIGIN, label: NETWORK_SWITCH_LABEL },
     ],
