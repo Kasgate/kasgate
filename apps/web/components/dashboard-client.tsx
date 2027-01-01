@@ -39,7 +39,7 @@ import { CopyButton } from "./copy-button";
 import { DashboardOnboardingChecklist } from "./dashboard-onboarding-checklist";
 import { GuidedStoreSetupCta } from "./guided-store-setup-cta";
 import { EndpointsPanel } from "./endpoints-panel";
-import { KasGateMark } from "./kasgate-mark";
+import { KasGateHexagonLogo } from "./kasgate-hexagon-logo";
 import { OfframpHooksPanel } from "./offramp-hooks-panel";
 import { PasskeysPanel } from "./passkeys-panel";
 import { MerchantShowcasePanel } from "./merchant-showcase-panel";
@@ -301,7 +301,7 @@ export function DashboardClient({ sellKasEnabled = false }: { sellKasEnabled?: b
     <div className="mx-auto max-w-7xl space-y-6 px-4 py-8">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-3" data-product-brand="">
-          <KasGateMark className="h-9 w-auto flex-none" />
+          <KasGateHexagonLogo className="h-9 w-auto flex-none" />
           <div className="min-w-0">
             <h1 className="text-2xl font-semibold text-zinc-100">{merchant ? merchant.display_name : "Dashboard"}</h1>
             {merchant ? (

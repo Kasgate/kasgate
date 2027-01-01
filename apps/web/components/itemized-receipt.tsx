@@ -4,7 +4,7 @@ import { Download, ShieldCheck } from "lucide-react";
 import { verbatimReceiptJson, type ItemizedReceiptView } from "@/lib/kasgate-pay";
 import { formatKasAmount } from "@/lib/buyer-receipt";
 import { CopyButton } from "./copy-button";
-import { KasGateMark } from "./kasgate-mark";
+import { KasGateHexagonLogo } from "./kasgate-hexagon-logo";
 
 /** Pretty JSON of a receipt object; keys are kept exactly as given (no sorting, renaming or wrapping). */
 export function itemizedReceiptJson(receipt: Record<string, unknown>): string {
@@ -56,7 +56,7 @@ export function ItemizedReceipt({ receipt, raw, title = "Itemized receipt", test
     <div className="min-w-0 rounded-lg border border-zinc-800 bg-zinc-950 p-3 sm:p-4" data-testid={testId}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="flex items-center gap-2 text-sm font-semibold text-zinc-100">
-          <KasGateMark className="h-5 w-auto flex-none" />
+          <KasGateHexagonLogo />
           <ShieldCheck className="h-4 w-4 text-kas-400" aria-hidden />
           {title}
         </h3>

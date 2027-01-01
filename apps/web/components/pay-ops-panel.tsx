@@ -5,7 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { buildItemizedReceipt, isValidOrderRef, kaspaPayPrefix, rawItemizedReceipt } from "@/lib/kasgate-pay";
 import { GATEWAY_PUBLIC_URL, IS_TESTNET, NETWORK_LABEL } from "@/lib/config";
 import { kaspaTxExplorerUrl, payOrderSignedReceiptHref } from "@/lib/dashboard-ux";
-import { KasGateMark } from "./kasgate-mark";
+import { KasGateHexagonLogo } from "./kasgate-hexagon-logo";
 import {
   dayToIso,
   EXPORT_ASSETS,
@@ -622,7 +622,7 @@ export function PayOpsPanel({
       <div className="flex flex-wrap items-end justify-between gap-2">
         <div className="min-w-0">
           <h2 id="payops-heading" className="flex items-center gap-2 text-lg font-medium text-zinc-100">
-            <KasGateMark className="h-6 w-auto flex-none" />
+            <KasGateHexagonLogo />
             KasGate Pay operations
           </h2>
           <p className="text-xs text-zinc-500">{IS_TESTNET ? "Testnet-10" : "Mainnet"} checkouts: order matching, reconciliation, non custodial refunds and accounting exports.</p>

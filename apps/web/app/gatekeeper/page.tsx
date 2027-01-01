@@ -3,7 +3,7 @@ import type { Metadata } from "next";
 import { networkSample } from "@/lib/network-copy";
 import Link from "next/link";
 import { BlockDagBackground } from "@/components/blockdag-background";
-import { KasGateMark } from "@/components/kasgate-mark";
+import { KasGateHexagonLogo } from "@/components/kasgate-hexagon-logo";
 import { CodeBlock } from "@/components/code-block";
 import { GateKeeperHealthPanel } from "@/components/gatekeeper-health-panel";
 import { GATEWAY_PUBLIC_URL, IS_TESTNET } from "@/lib/config";
@@ -169,7 +169,7 @@ async with KasGateClient(PRIVATE_KEY_HEX) as client:
           </span>
         </div>
         <div className="mt-4 flex items-center gap-3 sm:gap-4" data-product-brand="">
-          <KasGateMark className="h-10 w-auto flex-none sm:h-14" />
+          <KasGateHexagonLogo className="h-10 w-auto flex-none sm:h-14" />
           <h1 className="min-w-0 text-3xl font-bold tracking-tight text-zinc-50 sm:text-5xl">
             Gate<span className="text-kas-400">Keeper</span>
           </h1>

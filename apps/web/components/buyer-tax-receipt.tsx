@@ -18,7 +18,7 @@ import {
   type BuyerTaxReceipt as BuyerTaxReceiptData,
 } from "@/lib/buyer-receipt";
 import { CopyButton } from "./copy-button";
-import { KasGateMark } from "./kasgate-mark";
+import { KasGateHexagonLogo } from "./kasgate-hexagon-logo";
 import { KaspaLogo } from "./kaspa-logo";
 
 export interface BuyerTaxReceiptProps {
@@ -95,7 +95,7 @@ export function BuyerTaxReceipt({
       <header className="flex flex-wrap items-start justify-between gap-3 border-b border-zinc-800/90 pb-4">
         <div className="min-w-0 space-y-1">
           <div className="flex flex-wrap items-center gap-2">
-            <KasGateMark className="h-5 w-auto flex-none" />
+            <KasGateHexagonLogo preserveCheckoutMark legacyClassName="h-5 w-auto flex-none" />
             <KaspaLogo className="h-4 w-4 flex-none" />
             <h2 className="text-base font-semibold text-zinc-100">{BUYER_RECEIPT_COPY.cardTitle}</h2>
           </div>

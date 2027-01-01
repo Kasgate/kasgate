@@ -9,7 +9,7 @@ import {
   type BuyerTaxReceipt as BuyerTaxReceiptData,
 } from "@/lib/buyer-receipt";
 import { BuyerTaxReceipt } from "./buyer-tax-receipt";
-import { KasGateMark } from "./kasgate-mark";
+import { KasGateHexagonLogo } from "./kasgate-hexagon-logo";
 import { KaspaLogo } from "./kaspa-logo";
 import { ErrorBanner, Spinner } from "./ui";
 
@@ -73,7 +73,7 @@ export function BuyerReceiptPageClient({ sessionId }: { sessionId: string }) {
     <div className="mx-auto max-w-3xl px-4 pb-12 pt-8 sm:pt-12" data-testid="buyer-receipt-page">
       <div className="print-hidden mb-6 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2">
-          <KasGateMark className="h-6 w-auto flex-none" />
+          <KasGateHexagonLogo />
           <KaspaLogo className="h-5 w-5 flex-none" />
           <span className="text-sm font-medium text-zinc-200">KasGate Pay</span>
         </div>

@@ -6,7 +6,7 @@ import { PayoutHelpLinks } from "@/components/payout-help-links";
 import { PoweredByKaspa } from "@/components/powered-by-kaspa";
 import { CheckoutPreviewTrigger } from "@/components/checkout-preview-modal";
 import { CodeBlock } from "@/components/code-block";
-import { KasGateMark } from "@/components/kasgate-mark";
+import { KasGateHexagonLogo } from "@/components/kasgate-hexagon-logo";
 import { KasGatePaySandbox } from "@/components/kasgate-pay-sandbox";
 import { PayFeePreviewDemo } from "@/components/pay-fee-preview-demo";
 import { PaySuiteHighlights, PaySurfaces } from "@/components/pay-surfaces";
@@ -114,7 +114,7 @@ export default async function KasGatePayPage() {
       </div>
       <p className="mt-4 text-sm font-medium text-kas-300">The Payment Layer for Humans and AI</p>
       <div className="mt-4 flex items-center gap-3 sm:gap-4" data-product-brand="">
-        <KasGateMark className="h-10 w-auto flex-none sm:h-14" />
+        <KasGateHexagonLogo className="h-10 w-auto flex-none sm:h-14" />
         <h1 className="min-w-0 text-3xl font-bold tracking-tight text-zinc-50 sm:text-5xl">
           {IS_TESTNET ? "Try " : ""}
           <span className="text-kas-400">KasGate Pay</span>
