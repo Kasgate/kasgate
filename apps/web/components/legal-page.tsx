@@ -21,14 +21,14 @@ export interface LegalSection {
 }
 
 /** Shared layout for the legal and trust pages: title, last-updated date, contents, sections and links to the others. */
-export function LegalPage({ title, intro, sections, current }: { title: string; intro: ReactNode; sections: readonly LegalSection[]; current: string }) {
+export function LegalPage({ title, intro, sections, current, updated = LEGAL_UPDATED }: { title: string; intro: ReactNode; sections: readonly LegalSection[]; current: string; updated?: string }) {
   return (
     <div className="mx-auto max-w-6xl px-4 py-12">
       <div className="grid gap-10 lg:grid-cols-[minmax(0,1fr)_240px]">
         <article className="min-w-0 max-w-3xl">
           <p className="text-xs font-medium uppercase tracking-wide text-kas-400">Legal</p>
           <h1 className="mt-2 text-3xl font-bold tracking-tight text-zinc-50 sm:text-4xl">{title}</h1>
-          <p className="mt-2 text-sm text-zinc-500">Last updated: {LEGAL_UPDATED}</p>
+          <p className="mt-2 text-sm text-zinc-500">Last updated: {updated}</p>
           <div className="mt-6 space-y-4 text-zinc-300">{intro}</div>
           <nav aria-label="On this page" className="mt-8 rounded-lg border border-zinc-800 bg-zinc-900/40 p-4">
             <p className="text-xs font-medium uppercase tracking-wide text-zinc-500">On this page</p>

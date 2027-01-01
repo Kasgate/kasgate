@@ -5,12 +5,13 @@ import { GATEKEEPER_FEE_RULE_TEXT, PAY_FEE_RULE_TEXT, SWAP_SPREAD_LABEL } from "
 import { pageMetadata } from "@/lib/seo";
 import { PREPAID_CREDIT_FEE_LINE } from "@/lib/prepaid-fee-copy";
 
-export const metadata: Metadata = pageMetadata({ title: "Fee Disclosure", description: "Every KasGate fee: KasGate Pay 0% under 26.67 KAS and 0.75% from 26.67 KAS, GateKeeper / 402 1.0%, swap spread, and Kaspa network fees at cost.", path: "/legal/fees" });
+export const metadata: Metadata = pageMetadata({ title: "Fee Disclosure", description: "Every KasGate fee: KasGate Pay 0% under 26.67 KAS and 0.75% from 26.67 KAS, GateKeeper / 402 1.0%, KasRelay 1.5%, swap spread, and Kaspa network fees at cost.", path: "/legal/fees" });
 
 const ROWS = [
   { product: "KasGate Pay (checkout)", fee: PAY_FEE_RULE_TEXT, note: "No fee on orders under 26.67 KAS; exactly 0.75% from 26.67 KAS up. Paid from the merchant's amount; the buyer pays the listed price." },
   { product: "GateKeeper / HTTP 402 (pay per call APIs)", fee: GATEKEEPER_FEE_RULE_TEXT, note: "max(ceil(1% of the call price), 0.2 KAS), rounded up to a whole sompi. Taken from the price; the caller pays the listed price." },
   { product: SWAP_SPREAD_LABEL, fee: "Shown per quote", note: "Stablecoin (USDC / USDT) payouts only, via our swap liquidity partner. The spread is inside the swap deposit. The locked fixed rate quote includes conversion, network and swap liquidity partner costs, and the exact KAS sent and the exact stablecoin received are shown before you confirm." },
+  { product: "KasRelay", fee: "1.5%, minimum 0.2 KAS", note: "Node calls and prepaid deposits on KasRelay endpoints pay 1.5%, with a 0.2 KAS minimum." },
   { product: "L1 Network Fee", fee: "At cost", note: "Paid to Kaspa miners by the buyer's wallet. KasGate keeps none of it." },
 ] as const;
 
@@ -18,6 +19,7 @@ export default function FeesPage() {
   return (
     <LegalPage
       current="/legal/fees"
+      updated="January 1, 2027"
       title="Fee Disclosure"
       intro={
         <>
@@ -79,6 +81,18 @@ export default function FeesPage() {
               <p>
                 These are the Mainnet rules. Testnet matches them when requests send <code className="font-mono text-zinc-300">X-KasGate-Fee-Version: 2</code>.
               </p>
+            </>
+          ),
+        },
+        {
+          id: "kasrelay",
+          title: "KasRelay",
+          body: (
+            <>
+              <p>
+                <span className="text-zinc-200">Platform fee = max(ceil(1.5% of the amount), 0.2 KAS).</span> Paid KasRelay node calls and prepaid deposits on KasRelay endpoints pay 1.5%, rounded up to a whole sompi, and the fee is never below the 0.2 KAS minimum.
+              </p>
+              <p>The fee is taken from the amount, so the caller pays the listed price. Kaspa network fees are passed on at cost.</p>
             </>
           ),
         },

@@ -135,6 +135,8 @@ class Merchant(TimestampMixin, Base):
     contact_handle: Mapped[str | None] = mapped_column(String(64), nullable=True)
     api_key_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default="true")
+    # Internal or test merchant. Excluded from public merchant counts and stats; otherwise behaves as any merchant.
+    is_internal: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
     # CONTRACT v2.13: default prepaid credit expiry for this merchant's buyers (None = never expires).
     prepaid_expiry_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # Failed-delivery auto-credit policy (opt-out, CONTRACT v2.14). On while `failed_delivery_credit_disabled_at` is

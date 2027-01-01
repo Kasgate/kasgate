@@ -30,6 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
 from app.deps import get_db_session, get_redis
+from app.merchant_stats import public_merchants
 from app.models import (
     SHOWCASE_CATEGORIES,
     SHOWCASE_CHANNEL_TYPES,
@@ -560,7 +561,8 @@ async def list_public_merchants(
                 MerchantShowcaseProfile.country.ilike(pattern, escape="\\"),
             )
         )
-    total = await session.scalar(select(func.count()).select_from(stmt.order_by(None).subquery()))
+    counted = stmt.where(public_merchants())
+    total = await session.scalar(select(func.count()).select_from(counted.order_by(None).subquery()))
     rows = (
         await session.scalars(
             stmt.order_by(MerchantShowcaseProfile.reviewed_at.desc().nulls_last(), MerchantShowcaseProfile.slug.asc())
@@ -569,7 +571,7 @@ async def list_public_merchants(
         )
     ).all()
 
-    visible = _public_base().subquery()
+    visible = _public_base().where(public_merchants()).subquery()
     cat_rows: dict[str, int] = {
         str(key): int(count)
         for key, count in (

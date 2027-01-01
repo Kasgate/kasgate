@@ -106,7 +106,7 @@ Response:
 }
 ```
 
-`approved_at` is the time of the approving review. `categories` and `channel_types` list every known value with a readable label and the number of publicly visible merchants in it, independent of the filters. `total` counts the merchants matching the filters. The public listing never includes merchant identifiers, email addresses, wallet addresses, API keys, or profiles that are not approved and opted in.
+`approved_at` is the time of the approving review. `categories` and `channel_types` list every known value with a readable label and the number of publicly visible merchants in it, independent of the filters. `total` counts the merchants matching the filters. Internal or test merchants stay in the listing, but they are excluded from `total` and from the category and channel type counts. The public listing never includes merchant identifiers, email addresses, wallet addresses, API keys, or profiles that are not approved and opted in.
 
 ## Merchant self service
 
