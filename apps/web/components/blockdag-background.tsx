@@ -138,7 +138,7 @@ export function BlockDagBackground() {
       }
     };
 
-    const link = (child: Column, parent: Column) => {
+    const link = (child: Column) => {
       const count = rows;
       for (let i = 0; i < count; i++) {
         const base = i * MAX_PARENTS_PER_NODE;
@@ -456,13 +456,13 @@ export function BlockDagBackground() {
       for (let x = -spacing; x <= width + spacing; x += spacing) {
         const col = makeColumn(x);
         const previous = columns[columns.length - 1];
-        if (previous) link(col, previous);
+        if (previous) link(col);
         columns.push(col);
       }
       for (let i = 0; i < 2; i++) {
         const previous = columns[columns.length - 1]!;
         const col = makeColumn(previous.x + spacing);
-        link(col, previous);
+        link(col);
         columns.push(col);
       }
     };
@@ -492,7 +492,7 @@ export function BlockDagBackground() {
         fillColumnYs(recycled);
         recycled.parentCount.fill(0);
         columns.unshift(recycled);
-        link(columns[1]!, recycled);
+        link(columns[1]!);
       }
 
       // Advance active pulses and glows in place (zero allocations)
