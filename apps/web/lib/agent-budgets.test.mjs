@@ -189,7 +189,7 @@ test("agent budgets docs, sitemap and llms.txt are wired, with clean prose", () 
     assert.doesNotMatch(src, new RegExp("\\b" + "A" + "I" + "\\b"), rel + " must not mention autonomous intelligence labels");
     assert.doesNotMatch(src, /\bv2\b/i, rel + " must not use version labels");
   }
-  const home = readFileSync(join(root, "app/page.tsx"), "utf8");
+  const home = readFileSync(join(root, "app/developers/page.tsx"), "utf8");
   assert.ok(home.includes("McpOneLineSetup") && home.includes("TrustGuarantees"));
   const dir = readFileSync(join(root, "app/directory/page.tsx"), "utf8");
   assert.ok(dir.includes("TrustGuarantees"));

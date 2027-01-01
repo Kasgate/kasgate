@@ -7,7 +7,7 @@ import { DOCS_GROUPS, DOCS_GUIDES } from "./docs-catalog.ts";
 import { DOC_SLUGS, docsMarkdownResponse, getDocMarkdown, getDocMarkdownForSlug, llmsFullTxt, normalizeDocPath, prefersMarkdown } from "./docs-markdown.ts";
 import { resolveDirectoryExampleUrl } from "./directory-example.ts";
 import { llmsTxt } from "./seo.ts";
-import { DESKTOP_NAV_BEFORE, PRIMARY_NAV } from "./site-nav.ts";
+import { DESKTOP_NAV_BEFORE, DEVELOPERS_NAV, PRIMARY_NAV } from "./site-nav.ts";
 
 const WEB_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const readWeb = (rel) => readFileSync(resolve(WEB_ROOT, rel), "utf8");
@@ -119,7 +119,9 @@ test("Testnet directory examples point away from the stale transaction to a plac
 });
 
 test("navigation surfaces Directory, slim mobile menu drops FOOTER_GROUPS, onboarding separates store vs API", () => {
-  assert.ok(DESKTOP_NAV_BEFORE.some((l) => l.href === "/directory" && l.label === "Directory"));
+  assert.ok(DEVELOPERS_NAV.some((l) => l.href === "/directory" && l.label === "API Directory"));
+  assert.ok(DESKTOP_NAV_BEFORE.some((l) => l.href === "/business" && l.label === "For businesses"));
+  assert.ok(DEVELOPERS_NAV.some((l) => l.href === "/developers"));
   assert.ok(PRIMARY_NAV.some((l) => l.href === "/directory"));
   const mobileNav = readWeb("components/mobile-nav.tsx");
   assert.ok(!mobileNav.includes("FOOTER_GROUPS"), "mobile menu must not duplicate footer groups");

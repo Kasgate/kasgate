@@ -232,13 +232,16 @@ test("dashboard: endpoint settlement labels show Direct L1 regardless of price",
 });
 
 test("homepage and nav use the approved layout copy", () => {
-  const home = src("app/page.tsx");
-  assert.ok(home.includes("Accept KAS, USDC &amp; USDT") && home.includes("Monetize an API"));
-  assert.ok(home.includes("min-h-[44px] w-full") && home.includes("sm:w-auto"));
+  const landing = src("app/page.tsx");
+  const home = src("app/developers/page.tsx");
+  assert.ok(landing.includes("Get paid online and in your store") && landing.includes("Start selling"));
+  assert.ok(!/coming soon/i.test(landing));
+  assert.ok(!landing.includes('badge: "BETA"'));
+  assert.ok(landing.includes("min-h-[44px] w-full") && landing.includes("sm:w-auto"));
   for (const s of ["GateKeeper / 402", "LIVE", "Explore GateKeeper →", "Explore KasGate Pay →", "View specs →", "data-fee-kasrelay"]) assert.ok(home.includes(s), s);
   assert.ok(!/coming soon/i.test(home), "homepage has no stale coming soon copy");
   assert.ok(home.includes('0.2 KAS min fee output{IS_TESTNET ? " · 0.41 KAS min vault close" : ""} · L1 network fees at cost · Stablecoin swap spreads itemized separately.'));
-  assert.ok(home.includes("Non Custodial Payments &amp; Pay Per Call APIs for Kaspa"));
+  assert.ok(home.includes("For developers and AI agents"));
   assert.ok(!home.includes("1:1 stablecoin settlement on Kaspa L1"), "Pay card must not claim L1 stablecoin settlement");
   const payCard = home.slice(home.indexOf('id: "kasgate-pay"'), home.indexOf('id: "kasrelay"'));
   assert.ok(payCard.includes("KasGate Pay") && !/beta/i.test(payCard), "KasGate Pay card shows no Beta badge");
@@ -250,7 +253,7 @@ test("homepage and nav use the approved layout copy", () => {
   assert.ok(chrome.includes('"Kaspa testnet-10"') && chrome.includes('"Live on Kaspa mainnet"'));
   assert.ok(chrome.includes('Kas<span className="text-[#49eacb]">Gate</span>'), "logo wordmark colour unchanged");
   const nav = src("lib/site-nav.ts");
-  for (const s of ["GateKeeper", "KasGate Pay", "Quickstart", "Agent Quickstart", "OpenAPI spec", "Docs", "Directory", "Testnet Guide", "Dashboard"]) assert.ok(nav.includes('"' + s + '"'), s);
+  for (const s of ["GateKeeper", "KasGate Pay", "Quickstart", "Agent Quickstart", "OpenAPI spec", "Docs", "API Directory", "Testnet Guide", "Dashboard"]) assert.ok(nav.includes('"' + s + '"'), s);
   assert.ok(src("components/site-chrome.tsx").includes("Get Started"));
   const dash = src("components/dashboard-client.tsx");
   assert.ok(dash.includes("data-dashboard-nav") && dash.includes("lg:flex-col"));

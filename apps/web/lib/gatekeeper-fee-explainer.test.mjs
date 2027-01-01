@@ -120,7 +120,7 @@ test("GateKeeper docs and llms-full.txt describe optional vault or prepaid payme
     }
     assertNoVaultClaim("/llms.txt " + label, llmsTxt(isTestnet));
   }
-  const homepage = read("app/page.tsx");
+  const homepage = read("app/developers/page.tsx");
   assertNoVaultClaim("homepage", homepage);
   assert.ok(homepage.includes('body: "Pay per call metering and HTTP 402 micropayments for APIs and agents."'), "homepage GateKeeper description");
   assertNoVaultClaim("homepage how it works", read("components/how-it-works-switcher.tsx"));

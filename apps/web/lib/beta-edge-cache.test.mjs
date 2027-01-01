@@ -252,7 +252,7 @@ for (const [network, isTestnet, vault] of [
   ["Mainnet", false, ""],
 ]) {
   test(network + ": homepage fee details show the applicable settlement minimum and vault text", () => {
-    const home = src("app/page.tsx");
+    const home = src("app/developers/page.tsx");
     const start = home.indexOf('data-fee="gatekeeper"');
     const end = home.indexOf('data-fee="kasrelay"', start);
     assert.ok(start >= 0 && end > start);

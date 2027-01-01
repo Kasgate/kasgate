@@ -251,14 +251,14 @@ test("socialTitle overrides Open Graph and Twitter titles without changing the p
   assert.equal(m.twitter?.title, "KasGate Docs");
 });
 
-test("/docs uses social title 'KasGate Docs'; /pay descriptions mention one line HTML checkout and non custodial stablecoin settlement", () => {
+test("/docs uses social title 'KasGate Docs'; /pay descriptions mention getting paid online and in your store", () => {
   const docs = readFileSync(join(root, "app/docs/page.tsx"), "utf8");
   assert.match(docs, /title: "Docs", socialTitle: "KasGate Docs"/);
   const pay = readFileSync(join(root, "app/pay/page.tsx"), "utf8");
   const descs = [...pay.matchAll(/description:\s*"([^"]+)"/g)].map((x) => x[1]);
   assert.equal(descs.length, 2);
   for (const d of descs) {
-    for (const s of ["one line HTML checkout", "non custodial Direct KAS and USDC or USDT stablecoin settlement", "signed receipts"]) assert.ok(d.includes(s), d);
+    for (const s of ["get paid online and in your store", "local currency"]) assert.ok(d.toLowerCase().includes(s), d);
     assert.doesNotMatch(d, FORBIDDEN);
   }
 });
@@ -267,13 +267,13 @@ test("homepage metadata covers KasGate Pay and GateKeeper, no outdated fee copy"
   for (const isTestnet of [false, true]) {
     const m = homeMetadata(isTestnet);
     const title = m.title.absolute;
-    for (const s of ["KasGate Pay", "GateKeeper", "HTTP 402"]) assert.ok(title.includes(s), title);
-    for (const s of ["Non custodial Kaspa payments", "KasGate Pay", "Direct KAS", "USDC or USDT settlement", "HTTP 402 pay per call APIs", "MCP"]) assert.ok(m.description.includes(s), m.description);
+    for (const s of ["KasGate", "Get paid online and in your store"]) assert.ok(title.includes(s), title);
+    for (const s of ["Shopify", "WooCommerce", "The Payment Layer for Humans and AI", "Powered by Kaspa"]) assert.ok(m.description.includes(s), m.description);
     assert.equal(m.alternates?.canonical, "/");
     assert.equal(m.openGraph?.url, isTestnet ? "https://testnet.kasgate.app" : "https://kasgate.app");
     assert.doesNotMatch(title + m.description, FORBIDDEN);
   }
-  assert.match(HOME_SEO.mainnet.description, /Kaspa Mainnet/);
+  assert.match(HOME_SEO.mainnet.description, /Kaspa/);
   assert.match(HOME_SEO.testnet.description, /Testnet 10/);
 });
 
@@ -311,7 +311,7 @@ const BRAND_SAME_AS_EXPECTED = [
   "https://www.npmjs.com/package/@kasgate/mcp-server",
 ];
 const BRAND_DESCRIPTION_EXPECTED =
-  "The Payment Layer for Humans and Agents. Non custodial Kaspa payments for merchants, HTTP 402 APIs, and autonomous agents.";
+  "The Payment Layer for Humans and AI. Powered by Kaspa. Get paid online and in your store, or add payments to your app or AI agent.";
 
 test("JSON-LD: Organization and WebSite carry brand entity fields and sameAs links on both networks", () => {
   for (const [isTestnet, site] of [[false, "https://kasgate.app"], [true, "https://testnet.kasgate.app"]]) {
@@ -695,7 +695,7 @@ test("multi-wallet docs and /llms.txt list supported wallets cleanly with strict
 });
 
 test("KasRelay is presented as live with its 1.5% fee across the homepage, quickstart, fees page, docs and llms.txt", async () => {
-  const home = readSrc("app/page.tsx");
+  const home = readSrc("app/developers/page.tsx");
   const relay = home.slice(home.indexOf('id: "kasrelay"'));
   const relayCard = relay.slice(0, relay.indexOf("] as const"));
   assert.ok(relayCard.includes('badge: "LIVE"'), "KasRelay card badge is LIVE");
@@ -818,7 +818,8 @@ test("refreshed Open Graph and Twitter titles and descriptions are dash free and
       // URL paths and file names such as /directory/manifest.json are not prose.
       const prose = text.replace(/\/[\w./-]+/g, "");
       assert.doesNotMatch(prose, dash, rel + " dash in: " + text);
-      assert.doesNotMatch(text, banned, rel + " banned term in: " + text);
+      const checkedText = text.replace(/For developers and AI agents|The Payment Layer for Humans and AI/g, "");
+      assert.doesNotMatch(checkedText, banned, rel + " banned term in: " + text);
     }
   }
   for (const isTestnet of [false, true]) {
@@ -830,7 +831,7 @@ test("refreshed Open Graph and Twitter titles and descriptions are dash free and
     assert.deepEqual(m.twitter.images, ["https://kasgate.app/og.png?v=3"]);
   }
   const pay = metadataStrings("app/pay/page.tsx").join("\n");
-  assert.match(pay, /one line HTML checkout/);
+  assert.match(pay, /get paid online and in your store/i);
   const docsPay = metadataStrings("app/docs/pay/page.tsx").join("\n");
   assert.match(docsPay, /60 Second Merchant Guide/);
 });

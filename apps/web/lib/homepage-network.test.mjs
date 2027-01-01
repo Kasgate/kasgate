@@ -23,13 +23,13 @@ test("NEXT_PUBLIC_KASPA_NETWORK: mainnet forms normalise to mainnet, testnet-10 
   for (const v of [undefined, "testnet-10", "kaspa:testnet-10"]) assert.deepEqual(networkFor(v), { n: "kaspa:testnet-10", t: true }, String(v));
 });
 
-test("homepage: the hero store CTA reads Accept KAS, USDC & USDT and opens store onboarding on both networks", () => {
+test("homepage: the hero store CTA reads Start selling and opens store onboarding on both networks", () => {
   const home = src("app/page.tsx");
-  const hero = home.slice(home.indexOf("data-home-hero"), home.indexOf("data-product-cards"));
-  assert.match(hero, /<Link href="\/onboarding\?path=store"[^>]*data-hero-cta="store">\s*Accept KAS, USDC &amp; USDT\s*<\/Link>/);
+  const hero = home.slice(home.indexOf("data-home-hero"), home.indexOf("data-choose-path"));
+  assert.match(hero, /<Link href="\/onboarding\?path=store"[^>]*data-hero-cta="store">\s*Start selling\s*<\/Link>/);
   assert.ok(!hero.includes('href="#try-it-now"'), "hero no longer leads with the testnet demo anchor");
-  assert.ok(hero.includes("Non custodial · No monthly fees · No crypto wallet needed"), "reassurance strip under the hero buttons");
-  assert.ok(hero.includes('<Link href="/onboarding" className="btn-secondary min-h-[44px] w-full px-6 py-3 text-base sm:w-auto" data-hero-cta="monetize">'));
+  assert.ok(hero.includes("Sign up with your email · Your money goes directly to you"), "reassurance strip under the hero buttons");
+  assert.ok(hero.includes('href="#how-it-works"'));
   // Same button classes on both networks, and no duplicate "Get Started" in the hero.
   assert.ok(hero.includes('className="btn-primary min-h-[44px] w-full px-6 py-3 text-base sm:w-auto" data-hero-cta="store"'));
   assert.ok(!hero.includes("Get Started"));
@@ -37,7 +37,7 @@ test("homepage: the hero store CTA reads Accept KAS, USDC & USDT and opens store
 });
 
 test("homepage: the free-trial demo card and its testnet-10 explorer link render on testnet-10 only", () => {
-  const home = src("app/page.tsx");
+  const home = src("app/developers/page.tsx");
   assert.match(home, /\{IS_TESTNET && \(\s*<section id="try-it-now"/);
   assert.ok(!home.includes("testnet-10 explorer"));
   assert.ok(!/1b5f2c0f/.test(home));

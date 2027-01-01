@@ -512,9 +512,9 @@ test("KasGate Pay suite strip on / and /pay lists every capability with inline S
     assert.ok(!home.includes("<PaySuiteHighlights"), "homepage no longer repeats the KasGate Pay suite strip");
     assert.ok(!home.includes("data-home-pay-suite"), "redundant lower KasGate Pay pitch card is removed");
     assert.ok(!home.includes("for online stores, invoices, and in person sales"), "legacy lower KasGate Pay heading is removed");
-    const choose = home.slice(home.indexOf("data-choose-path"), home.indexOf("data-product-cards"));
-    assert.equal((choose.match(/Explore KasGate Pay/g) || []).length, 1, "Choose Your Path pitches KasGate Pay once");
-    assert.ok(choose.includes("Buy KAS by card") && choose.includes("BIP 340 signed receipts"), "top store card carries the compact pills");
+    const choose = home.slice(home.indexOf("data-choose-path"));
+    assert.ok(choose.includes('href="/business"') && choose.includes('href="/developers"'), "homepage offers both audience paths");
+    assert.ok(home.includes('href="/sell"'), "homepage keeps Sell your API");
   }
   for (const label of ["Pay Links", "In Person POS", "One line HTML embed (auto.js)", "WooCommerce", "Shopify", "Direct KAS and USDC/USDT multichain settlement", "Buy KAS by card", "Cash out KAS", "Merchant Dashboard", "BIP-340 signed receipts"]) {
     assert.ok(surfaces.includes('label: "' + label + '"'), label);

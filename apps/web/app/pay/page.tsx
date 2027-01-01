@@ -21,12 +21,12 @@ export const metadata: Metadata = pageMetadata({ ...(IS_TESTNET
   ? {
       title: "KasGate Pay (Testnet Demo)",
       description:
-        "Try KasGate Pay on Kaspa Testnet 10: one line HTML checkout with non custodial Direct KAS and USDC or USDT stablecoin settlement straight to your wallet, plus signed receipts.",
+        "Try KasGate Pay on Kaspa Testnet 10: get paid online and in your store with prices in your local currency.",
     }
   : {
       title: "KasGate Pay",
       description:
-        "KasGate Pay on Kaspa Mainnet: one line HTML checkout with non custodial Direct KAS and USDC or USDT stablecoin settlement straight to your wallet, plus signed receipts.",
+        "KasGate Pay: get paid online and in your store with low fees, fast payments, and prices in your local currency.",
     }), path: "/pay" });
 
 const POINTS = [
@@ -114,8 +114,8 @@ export default async function KasGatePayPage() {
       </div>
       <p className="mt-4 max-w-3xl text-lg text-zinc-400">
         {IS_TESTNET
-          ? "A one line checkout for any web page. Buyers pay in KAS; you choose how you are paid. This sandbox runs on testnet-10: test KAS has no value and no real funds move."
-          : "Accept KAS, USDC, and USDT with Pay Links, In Person POS, WooCommerce, Shopify, or a one line HTML checkout. Payments settle directly to your wallet on Kaspa mainnet with zero custody."}
+          ? "Get paid with payment links, QR codes at your counter, WooCommerce, Shopify, or your own website. Set prices in your local currency. This sandbox uses test coins with no value, and no real money moves."
+          : "Get paid with payment links, QR codes at your counter, WooCommerce, Shopify, or your own website. Set prices in your local currency, and your money goes directly to you."}
       </p>
       <div className="mt-6 flex flex-wrap gap-3">
         <Link href={STORE_ONBOARDING_PATH} className="btn-primary px-5 py-2.5" data-pay-cta="setup">
@@ -134,9 +134,9 @@ export default async function KasGatePayPage() {
       </div>
 
       <p className="mt-3 text-sm text-zinc-400" data-pay-seller-faq="">
-        New to crypto?{" "}
+        New to KasGate?{" "}
         <Link href="/docs/pay#seller-faq" className="text-kas-400 hover:text-kas-300">
-          Read the seller FAQ for stores new to crypto
+          Read common questions from store owners
         </Link>
         .
       </p>
