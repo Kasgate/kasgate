@@ -1,6 +1,7 @@
 import { ArrowRight, BadgeCheck, Coins, CreditCard, Layers, ShieldCheck } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
+import { PayoutHelpLinks } from "@/components/payout-help-links";
 import { PoweredByKaspa } from "@/components/powered-by-kaspa";
 import { CheckoutPreviewTrigger } from "@/components/checkout-preview-modal";
 import { CodeBlock } from "@/components/code-block";
@@ -84,7 +85,9 @@ function MainnetIntegration() {
         </Link>
         . Every checkout shows the fee preview before you sign.
       </p>
-    </section>
+            <p className="mt-4 text-xs text-zinc-400" data-payout-after-signup="">You can add how you get paid after signup.</p>
+        <PayoutHelpLinks className="mt-2.5" />
+      </section>
   );
 }
 
