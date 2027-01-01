@@ -10,7 +10,7 @@ const DASH = /[–—]/;
 const PARTNER = /change[s_-]?now|changelly/i;
 
 test("homepage KasGate Pay card is LIVE, and both product cards use Explore CTAs with no Try demo", () => {
-  const home = src("app/page.tsx");
+  const home = src("app/developers/page.tsx");
   assert.ok(!home.includes("Try demo"), "no Try demo on /");
   assert.ok(home.includes('cta: "Explore GateKeeper →"'));
   assert.ok(home.includes('cta: "Explore KasGate Pay →"'));

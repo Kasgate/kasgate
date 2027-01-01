@@ -15,12 +15,13 @@ import {
 const src = (p) => readFileSync(new URL("../" + p, import.meta.url), "utf8");
 
 test("Pillar 1: homepage has Choose your path split, collapsible Technical & pricing details, and For AI Agents discovery", () => {
-  const home = src("app/page.tsx");
-  assert.ok(home.includes("Choose your path"), "homepage renders Choose your path heading");
-  assert.ok(home.includes("Accept payments for my store"), "store path card present");
+  const landing = src("app/page.tsx");
+  const home = src("app/developers/page.tsx");
+  assert.ok(landing.includes("For businesses") && landing.includes('href="/business"'), "business path present");
+  assert.ok(landing.includes("For developers and AI agents") && landing.includes('href="/developers"'), "developer path present");
   assert.ok(home.includes("Monetize an API or autonomous agent"), "API/agent path card present");
-  assert.ok(home.includes('merchantCtaHref((await readSessionToken()) !== null, "/dashboard#dash-pay")'), "store dashboard link keeps /dashboard#dash-pay for signed in merchants");
-  assert.ok(home.includes("href={merchantHref}"), "store dashboard link uses the session aware destination");
+  assert.ok(landing.includes('merchantCtaHref((await readSessionToken()) !== null, "/dashboard#dash-pay")'), "store dashboard link keeps /dashboard#dash-pay for signed in merchants");
+  assert.ok(landing.includes("href={merchantHref}"), "store dashboard link uses the session aware destination");
   assert.ok(home.includes('href="/docs/gatekeeper"'), "API path links to /docs/gatekeeper");
   assert.ok(home.includes("data-technical-details"), "collapsible Technical & pricing details block present");
   assert.ok(home.includes("<details"), "uses native collapsible details element");
@@ -28,8 +29,8 @@ test("Pillar 1: homepage has Choose your path split, collapsible Technical & pri
   assert.ok(home.includes("<AiAgentsDiscovery"), "homepage renders For AI Agents discovery block");
 
   // Hero subheadline is de-jargoned (no 10 BPS BlockDAG in hero subhead)
-  const heroEnd = home.indexOf("data-choose-path");
-  const heroSlice = home.slice(0, heroEnd);
+  const heroEnd = landing.indexOf("data-choose-path");
+  const heroSlice = landing.slice(0, heroEnd);
   assert.ok(!heroSlice.includes("10 BPS BlockDAG"), "10 BPS BlockDAG moved out of top hero");
   assert.ok(!heroSlice.includes("0.2 KAS min fee output"), "protocol fee math moved out of top hero");
 });

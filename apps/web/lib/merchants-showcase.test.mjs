@@ -205,7 +205,7 @@ test("sign in keeps the showcase deep link query string and still rejects open r
 
 test("nav, sitemap, llms.txt, docs and README include the merchants showcase", () => {
   assert.ok(PRIMARY_NAV.some((l) => l.href === "/merchants" && l.label === "Merchants"));
-  assert.ok(DESKTOP_NAV_BEFORE.some((l) => l.href === "/merchants" && l.label === "Merchants"));
+  assert.ok(DESKTOP_NAV_BEFORE.some((l) => l.href === "/merchants" && l.label === "Stores"));
   assert.ok(FOOTER_GROUPS.some((g) => g.links.some((l) => l.href === "/merchants")));
   assert.ok(PUBLIC_ROUTES.includes("/merchants"));
   assert.ok(sitemapEntries(false).some((e) => e.url === "https://kasgate.app/merchants"));

@@ -53,11 +53,11 @@ test("logged out merchant CTAs route to /onboarding?path=store", () => {
   assert.ok(src("app/docs/pay/page.tsx").includes("<PaySurfaces merchantHref={merchantHref} />"));
 });
 
-test("homepage mobile hero says Non Custodial and shows the reassurance strip", () => {
+test("homepage hero leads with getting paid and shows the reassurance strip", () => {
   const home = src("app/page.tsx");
-  assert.ok(home.includes('<span className="sm:hidden">Non Custodial Payments &amp; Pay Per Call APIs for Kaspa</span>'));
+  assert.ok(home.includes("Get paid online and in your store"));
   assert.ok(home.includes("data-hero-reassurance"));
-  assert.ok(home.includes("Accept KAS, USDC, and USDT checkout links"));
+  assert.ok(home.includes("Set your prices in your local currency"));
   assert.ok(!home.includes("kUSDT checkout links"), "store card no longer mentions kUSDT");
 });
 
@@ -89,7 +89,7 @@ test("/docs/gatekeeper has a unique title and /docs/private-402 metadata says Te
 
 test("new CRO and SEO copy is dash free", () => {
   const home = src("app/page.tsx");
-  const mobile = /<span className="sm:hidden">([^<]*)<\/span>/.exec(home)[1];
+  const mobile = /<h1[^>]*>\s*([^<]*?)\s*<\/h1>/.exec(home)[1];
   const strip = /data-hero-reassurance="">\s*([^<]*?)\s*<\/p>/.exec(home)[1];
   for (const text of [mobile, strip, "Accept KAS, USDC & USDT"]) {
     assert.doesNotMatch(text, /[\u2013\u2014-]/, text);

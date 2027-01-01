@@ -9,7 +9,7 @@ import { pageMetadata } from "@/lib/seo";
 
 export const metadata: Metadata = pageMetadata({
   title: "Merchants Accepting KasGate",
-  description: "Browse stores that accept KasGate Pay on Kaspa with non custodial Direct KAS and stablecoin checkout. Merchants opt in and every listing is reviewed.",
+  description: "Find stores that accept payments with KasGate. Merchants opt in and every listing is reviewed.",
   path: "/merchants",
 });
 
@@ -42,7 +42,19 @@ export default async function MerchantsPage() {
         </Link>
       </div>
 
-      <MerchantsShowcaseExplorer initial={initial} listStoreHref={listStoreHref} />
+      {initial.merchants.length > 0 ? (
+        <MerchantsShowcaseExplorer initial={initial} listStoreHref={listStoreHref} />
+      ) : (
+        <section className="card min-w-0 p-6 text-center sm:p-8" data-merchants-invite="">
+          <h2 className="text-xl font-semibold text-zinc-100 sm:text-2xl">Be one of our first featured stores</h2>
+          <p className="mx-auto mt-3 max-w-xl text-sm leading-relaxed text-zinc-400">
+            Start taking payments with KasGate and choose to show your store here, where shoppers can find you.
+          </p>
+          <Link href="/onboarding?path=store" className="btn-primary mt-5 min-h-[44px] px-5 py-2.5">
+            Sign up to get started
+          </Link>
+        </section>
+      )}
     </div>
   );
 }

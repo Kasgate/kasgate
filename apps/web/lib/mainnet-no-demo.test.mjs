@@ -47,7 +47,9 @@ test("demo API routes refuse demo and simulated triggers on mainnet before touch
 });
 
 test("home, /pay and refund payout UI keep demos on testnet-10 and drop them on mainnet", () => {
-  const home = src("app/page.tsx");
+  const home = src("app/developers/page.tsx");
+  assert.ok(!src("app/page.tsx").includes("Try demo"));
+  assert.doesNotMatch(src("app/page.tsx"), /<TryItNow/);
   assert.ok(home.includes('cta: "Explore GateKeeper →"'));
   assert.ok(home.includes('cta: "Explore KasGate Pay →"'));
   assert.ok(!home.includes("Try demo"), "homepage has no Try demo CTA");

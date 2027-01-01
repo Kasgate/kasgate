@@ -71,14 +71,14 @@ export function rootNetworkMetadata(isTestnet: boolean = IS_TESTNET): Metadata {
 
 export const HOME_SEO = {
   mainnet: {
-    title: "KasGate | Non Custodial Kaspa Payments with KasGate Pay and GateKeeper HTTP 402 APIs",
+    title: "KasGate | Get paid online and in your store",
     description:
-      "Non custodial Kaspa payments for merchants, APIs and autonomous agents. KasGate Pay checkout with Direct KAS and USDC or USDT settlement, GateKeeper HTTP 402 pay per call APIs, L1 webhooks and MCP. Live on Kaspa Mainnet.",
+      "Get paid with payment links, QR codes at your counter, Shopify or WooCommerce. Set prices in your local currency, with low fees and fast payments. The Payment Layer for Humans and AI. Powered by Kaspa.",
   },
   testnet: {
-    title: "KasGate | Non Custodial Kaspa Payments with KasGate Pay and GateKeeper HTTP 402 APIs on Testnet 10",
+    title: "KasGate | Get paid online and in your store on Testnet 10",
     description:
-      "Non custodial Kaspa payments for merchants, APIs and autonomous agents. KasGate Pay checkout with Direct KAS and USDC or USDT settlement, GateKeeper HTTP 402 pay per call APIs, L1 webhooks and MCP. Kaspa Testnet 10 sandbox.",
+      "Try getting paid with payment links, QR codes at your counter, Shopify or WooCommerce on Kaspa Testnet 10. The Payment Layer for Humans and AI. Powered by Kaspa.",
   },
 } as const;
 
@@ -95,6 +95,8 @@ export function homeMetadata(isTestnet: boolean = IS_TESTNET): Metadata {
  */
 export const PUBLIC_ROUTES: readonly string[] = [
   "/",
+  "/business",
+  "/developers",
   "/pay",
   "/gatekeeper",
   "/quickstart",
@@ -534,7 +536,7 @@ const ORGANIZATION_ID = `${MAINNET_SITE_URL}/#organization`;
 
 /** Brand entity description shared by the homepage Organization and WebSite structured data. */
 export const BRAND_DESCRIPTION =
-  "The Payment Layer for Humans and Agents. Non custodial Kaspa payments for merchants, HTTP 402 APIs, and autonomous agents.";
+  "The Payment Layer for Humans and AI. Powered by Kaspa. Get paid online and in your store, or add payments to your app or AI agent.";
 
 /** Official KasGate profiles that identify the same brand entity. */
 export const BRAND_SAME_AS: readonly string[] = [

@@ -132,11 +132,11 @@ export function DesktopNav() {
           data-developers-toggle=""
           onClick={() => setOpen((v) => !v)}
         >
-          Developers
+          For developers and AI agents
           <ChevronDown className={"h-4 w-4 transition " + (open ? "rotate-180" : "")} aria-hidden />
         </button>
         {open ? (
-          <div id={menuId} className="absolute left-0 top-full z-40 mt-2 w-48 rounded-lg border border-zinc-800 bg-zinc-950 p-1.5 shadow-2xl" data-developers-menu="">
+          <div id={menuId} className="absolute left-0 top-full z-40 mt-2 w-64 rounded-lg border border-zinc-800 bg-zinc-950 p-1.5 shadow-2xl" data-developers-menu="">
             <ul>
               {DEVELOPERS_NAV.map((item) => (
                 <li key={item.href}>

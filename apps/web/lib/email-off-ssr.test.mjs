@@ -68,7 +68,7 @@ test("SSR sources: every rendered email address or mailto link is guarded with e
 
 test("registration sample email is rendered through the guarded CodeBlock", () => {
   assert.ok(containsEmailAddress(curlRegisterMerchant("https://gw.kasgate.app")));
-  for (const consumer of ["app/page.tsx", "components/onboarding-wizard.tsx"]) {
+  for (const consumer of ["app/developers/page.tsx", "components/onboarding-wizard.tsx"]) {
     const src = readFileSync(join(root, consumer), "utf8");
     assert.match(src, /<CodeBlock[^>]*code=\{curlRegisterMerchant\(/, consumer + " renders the registration sample in CodeBlock");
   }

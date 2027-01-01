@@ -14,6 +14,8 @@ export const DASHBOARD_NAV: NavLink = { href: "/dashboard", label: "Dashboard" }
 
 /** Primary links in the slim mobile menu (no duplicated footer links; auth and network switch render alongside). */
 const PRIMARY_NAV_ALL: readonly NavLink[] = [
+  { href: "/business", label: "For businesses" },
+  { href: "/developers", label: "For developers and AI agents" },
   { href: "/gatekeeper", label: "GateKeeper" },
   { href: "/pay", label: "KasGate Pay" },
   { href: "/directory", label: "Directory" },
@@ -25,12 +27,15 @@ const PRIMARY_NAV_ALL: readonly NavLink[] = [
 
 /** Desktop header, single row: GateKeeper, KasGate Pay, Directory, Merchants, Developers (dropdown), Sign in / Dashboard. */
 export const DESKTOP_NAV_BEFORE: readonly NavLink[] = [
-  { href: "/gatekeeper", label: "GateKeeper" },
+  { href: "/business", label: "For businesses" },
   { href: "/pay", label: "KasGate Pay" },
-  { href: "/directory", label: "Directory" },
-  { href: "/merchants", label: "Merchants" },
+  { href: "/merchants", label: "Stores" },
 ];
 const DEVELOPERS_NAV_ALL: readonly NavLink[] = [
+  { href: "/developers", label: "Developer overview" },
+  { href: "/sell", label: "Sell your API" },
+  { href: "/gatekeeper", label: "GateKeeper" },
+  { href: "/directory", label: "API Directory" },
   { href: "/quickstart", label: "Quickstart" },
   { href: "/quickstart#buyers", label: "Agent Quickstart" },
   { href: "/docs", label: "Docs" },
@@ -45,6 +50,7 @@ const FOOTER_GROUPS_ALL: readonly { title: string; links: readonly NavLink[] }[]
   {
     title: "Product",
     links: [
+      { href: "/business", label: "For businesses" },
       { href: "/pay", label: "KasGate Pay" },
       { href: "/gatekeeper", label: "GateKeeper" },
       { href: "/merchants", label: "Merchants" },
@@ -57,6 +63,7 @@ const FOOTER_GROUPS_ALL: readonly { title: string; links: readonly NavLink[] }[]
   {
     title: "Developers",
     links: [
+      { href: "/developers", label: "For developers and AI agents" },
       { href: "/quickstart", label: "Quickstart" },
       { href: "/docs", label: "Docs" },
       { href: "/docs/pay", label: "Pay merchant guide" },
