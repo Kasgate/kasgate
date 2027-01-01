@@ -8916,7 +8916,24 @@ components:
           - string
           - 'null'
         fiat_currency:
-          description: USD (default).
+          description: 'Currency of the price: USD, EUR, GBP, CAD, AUD, JPY, CHF, NZD, SGD, HKD, SEK, NOK, DKK or RON. Default: USD.'
+          default: USD
+          enum:
+          - USD
+          - EUR
+          - GBP
+          - CAD
+          - AUD
+          - JPY
+          - CHF
+          - NZD
+          - SGD
+          - HKD
+          - SEK
+          - NOK
+          - DKK
+          - RON
+          - null
           type:
           - string
           - 'null'
@@ -8979,7 +8996,23 @@ components:
           - string
           - 'null'
         fiat_currency:
-          description: USD (default).
+          description: 'Currency of the price: USD, EUR, GBP, CAD, AUD, JPY, CHF, NZD, SGD, HKD, SEK, NOK, DKK or RON. New payment links use USD when omitted.'
+          enum:
+          - USD
+          - EUR
+          - GBP
+          - CAD
+          - AUD
+          - JPY
+          - CHF
+          - NZD
+          - SGD
+          - HKD
+          - SEK
+          - NOK
+          - DKK
+          - RON
+          - null
           type:
           - string
           - 'null'

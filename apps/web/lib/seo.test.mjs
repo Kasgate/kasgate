@@ -554,7 +554,7 @@ test("/sell: 3 step no code wizard, directory toggle, unlisted fallback, dash fr
   const page = readSrc("app/sell/page.tsx");
   const wizard = readSrc("components/seller-listing-wizard.tsx");
   const all = page + wizard;
-  for (const s of ["Your API", "Price and directory", "Live result", "URL slug", "Auto suggested", "Secret upstream header", "stored encrypted", "Publish to public directory (", "/v1/directory", "/openapi.json", "Create as unlisted now", 'apiFetch<EndpointRead>("/api/endpoints"', "/login?next=/sell", "Copy test", 'href="/directory"', "IS_TESTNET"]) {
+  for (const s of ["Your API", "Price and directory", "Live result", "URL slug", "Auto suggested", "Secret header your API checks", "Your paid endpoint URL", "stored encrypted", "Publish to public directory (", "/v1/directory", "/openapi.json", "Create as unlisted now", 'apiFetch<EndpointRead>("/api/endpoints"', "/login?next=/sell", "Copy test", 'href="/directory"', "IS_TESTNET"]) {
     assert.ok(all.includes(s), "/sell missing: " + s);
   }
   for (const src of [page, wizard]) {

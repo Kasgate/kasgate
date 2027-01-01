@@ -35,7 +35,7 @@ import {
   applyKeypadPreset,
   effectivePosQrSompi,
   formatCentsUsd,
-  formatKeypadDisplay,
+  formatPosFiat,
   isValidPosMerchantId,
   isValidPosPin,
   keypadToChargeAmount,
@@ -362,6 +362,7 @@ export function PosCounter({ initialMerchantId }: { initialMerchantId?: string }
     }
     return keypadToChargeAmount(rawAmount);
   }, [rawAmount, selectedCurrency]);
+  const posDisplayAmount = selectedCurrency === "JPY" ? (chargeAmount ?? "") : rawAmount;
   const needsRefundAddress = selectedAsset === "USDC" || selectedAsset === "USDT";
 
   const createChargeRequest = useCallback(
@@ -393,7 +394,7 @@ export function PosCounter({ initialMerchantId }: { initialMerchantId?: string }
     setChargeError(null);
     setPayout409(null);
     if (!chargeAmount) {
-      setChargeError("Enter a sale amount greater than $0.00.");
+      setChargeError("Enter a sale amount greater than " + formatPosFiat(0, selectedCurrency) + ".");
       return;
     }
     if (needsRefundAddress && !isKaspaPayAddress(buyerRefundAddress.trim())) {
@@ -427,6 +428,7 @@ export function PosCounter({ initialMerchantId }: { initialMerchantId?: string }
     }
   }, [
     chargeAmount,
+    selectedCurrency,
     needsRefundAddress,
     buyerRefundAddress,
     selectedAsset,
@@ -1156,29 +1158,32 @@ export function PosCounter({ initialMerchantId }: { initialMerchantId?: string }
                 (lightMode ? "border-zinc-200 bg-zinc-50" : "border-zinc-800 bg-zinc-950/70")
               }
             >
-              <p className={"text-xs uppercase tracking-wide " + mutedTextClass}>Sale Total (USD)</p>
+              <p className={"text-xs uppercase tracking-wide " + mutedTextClass}>Sale Total ({selectedCurrency})</p>
               <p
-                className="mt-1 truncate font-mono text-4xl font-bold tracking-tight sm:text-5xl"
+                className={
+                  "mt-1 break-words font-mono font-bold tracking-tight sm:text-4xl " +
+                  (formatPosFiat(posDisplayAmount, selectedCurrency).length > 12 ? "text-xl" : "text-2xl")
+                }
                 data-testid="pos-amount-display"
               >
-                {formatKeypadDisplay(rawAmount)}
+                {formatPosFiat(posDisplayAmount, selectedCurrency)}
               </p>
             </div>
 
             {/* Quick-Tap Presets */}
             <div className="mt-3 grid grid-cols-4 gap-2" data-testid="pos-presets">
               {POS_PRESET_AMOUNTS.map((preset) => {
-                const shortLabel = "$" + Number(preset).toFixed(0);
+                const shortLabel = formatPosFiat(preset, selectedCurrency);
                 return (
                   <button
                     key={preset}
                     type="button"
                     onClick={() => {
                       setChargeError(null);
-                      setRawAmount(applyKeypadPreset(preset));
+                      setRawAmount(selectedCurrency === "JPY" ? String(Number(preset)) : applyKeypadPreset(preset));
                     }}
                     className={
-                      "min-h-[44px] rounded-xl border text-sm font-semibold transition " +
+                      "min-h-[44px] rounded-xl border px-0.5 py-1 text-xs font-semibold leading-tight transition " +
                       keypadBtnClass
                     }
                     data-testid={"pos-preset-" + Number(preset).toFixed(0)}
