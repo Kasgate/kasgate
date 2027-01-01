@@ -96,7 +96,7 @@ export default async function KasGatePayPage() {
   const signedIn = (await readSessionToken()) !== null;
   const merchantHref = merchantCtaHref(signedIn, "/dashboard#dash-pay");
   return (
-    <div className="mx-auto max-w-6xl px-4 py-12">
+    <div className="retail-subtle mx-auto max-w-6xl px-4 py-12">
       <JsonLd data={softwareApplicationJsonLd("pay")} />
       <div className="flex flex-wrap items-center gap-2">
         {IS_TESTNET ? (
@@ -148,7 +148,7 @@ export default async function KasGatePayPage() {
 
       <PaySuiteHighlights className="mt-8 rounded-xl border border-zinc-800 bg-zinc-950/40 p-4 sm:p-5" merchantHref={merchantHref} />
 
-      <PaySurfaces className="mt-6" merchantHref={merchantHref} />
+      <PaySurfaces className="retail-page mt-6" merchantHref={merchantHref} />
 
       <ul className="mt-10 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         {POINTS.map(({ icon: Icon, title, body }) => (

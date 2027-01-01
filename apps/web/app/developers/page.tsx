@@ -7,6 +7,7 @@ import { HowItWorksSwitcher } from "@/components/how-it-works-switcher";
 import { JsonLd } from "@/components/json-ld";
 import { McpOneLineSetup } from "@/components/mcp-one-line-setup";
 import { PoweredByKaspa } from "@/components/powered-by-kaspa";
+import { NetworkSwitchLink } from "@/components/mobile-nav";
 import { NetworkPill } from "@/components/site-chrome";
 import { TrustGuarantees } from "@/components/trust-guarantees";
 import { TryItNow } from "@/components/try-it-now";
@@ -78,11 +79,14 @@ export default async function DevelopersPage() {
     : GATEWAY_PUBLIC_URL;
 
   return (
-    <div>
+    <div className="retail-subtle">
       <JsonLd data={[organizationJsonLd(), webSiteJsonLd()]} />
       <div className="hero-glow">
         <section className="mx-auto max-w-6xl px-4 pb-8 pt-10 text-center sm:pb-10 sm:pt-14">
-          <NetworkPill />
+<div className="flex flex-wrap items-center justify-center gap-2">
+            <NetworkPill />
+            <NetworkSwitchLink />
+          </div>
           <p className="mt-4 text-sm font-medium text-kas-300">The Payment Layer for Humans and AI</p>
           <h1 className="mx-auto mt-3 max-w-4xl text-3xl font-bold tracking-tight text-zinc-50 sm:text-6xl">
             For developers and AI agents

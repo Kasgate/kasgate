@@ -1,7 +1,8 @@
-import { ArrowRight, Globe, Link2, QrCode, ShoppingBag, Zap } from "lucide-react";
+import { ArrowRight, BadgePercent, CalendarCheck, Globe, HandCoins, Link2, QrCode, Send, ShoppingBag, UserPlus, Wallet, Zap } from "lucide-react";
 import Link from "next/link";
 import { JsonLd } from "@/components/json-ld";
 import { PoweredByKaspa } from "@/components/powered-by-kaspa";
+import { RetailProductVisual } from "@/components/retail-product-visual";
 import { homeMetadata, organizationJsonLd, webSiteJsonLd } from "@/lib/seo";
 import { readSessionToken } from "@/lib/server/session";
 import { merchantCtaHref } from "@/lib/store-onboarding";
@@ -20,10 +21,11 @@ export default async function LandingPage() {
   const merchantHref = merchantCtaHref((await readSessionToken()) !== null, "/dashboard#dash-pay");
 
   return (
-    <div>
+    <div className="retail-page">
       <JsonLd data={[organizationJsonLd(), webSiteJsonLd()]} />
       <div className="hero-glow">
-        <section className="mx-auto max-w-6xl px-4 pb-10 pt-8 text-center sm:pb-16 sm:pt-14" data-home-hero="">
+        <section className="retail-hero mx-auto max-w-6xl px-4 pb-10 pt-8 text-center sm:pb-16 sm:pt-14" data-home-hero="">
+          <div className="retail-hero-copy">
           <p className="text-sm font-medium text-kas-300">The Payment Layer for Humans and AI</p>
           <h1 className="mx-auto mt-3 max-w-4xl text-4xl font-bold tracking-tight text-zinc-50 sm:mt-6 sm:text-6xl">
             Get paid online and in your store
@@ -45,7 +47,22 @@ export default async function LandingPage() {
           <div className="mt-5 flex justify-center sm:mt-8" data-hero-powered-by="">
             <PoweredByKaspa />
           </div>
+          </div>
+          <RetailProductVisual />
         </section>
+      </div>
+
+      <div className="mx-auto max-w-6xl px-4 pb-8" data-trust-strip="">
+        <ul className="retail-trust" aria-label="Why choose KasGate">
+          {[
+            { icon: BadgePercent, label: "Low fees" },
+            { icon: HandCoins, label: "Money goes straight to you" },
+            { icon: CalendarCheck, label: "No monthly fees" },
+            { icon: Zap, label: "Fast settlement" },
+          ].map((item) => (
+            <li key={item.label}><item.icon aria-hidden="true" /><span>{item.label}</span></li>
+          ))}
+        </ul>
       </div>
 
       <section id="how-it-works" className="mx-auto max-w-6xl scroll-mt-20 px-4 pb-12 sm:pb-16" aria-labelledby="how-heading">
@@ -59,7 +76,12 @@ export default async function LandingPage() {
             ["Share your payment link or connect your store", "Enter your price in your local currency, send the link or show a QR code, and get paid quickly."],
           ].map(([title, body], i) => (
             <li key={title} className="card min-w-0 p-6">
-              <span className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-kas-900/50 text-sm font-semibold text-kas-300">{i + 1}</span>
+              <div className="flex items-center justify-between gap-3">
+                <span className="retail-icon">
+                  {i === 0 ? <UserPlus aria-hidden="true" /> : i === 1 ? <Wallet aria-hidden="true" /> : <Send aria-hidden="true" />}
+                </span>
+                <span className="retail-step text-sm font-semibold">{i + 1}</span>
+              </div>
               <h3 className="mt-4 text-lg font-semibold text-zinc-50">{title}</h3>
               <p className="mt-2 text-sm leading-relaxed text-zinc-400">{body}</p>
             </li>
@@ -74,7 +96,7 @@ export default async function LandingPage() {
         <div className="grid gap-5 md:grid-cols-3">
           {WAYS.map((w) => (
             <article key={w.title} className="card flex min-w-0 flex-col p-6">
-              <w.icon className="h-5 w-5 text-kas-400" aria-hidden />
+              <span className="retail-icon"><w.icon aria-hidden="true" /></span>
               <h3 className="mt-3 text-lg font-semibold text-zinc-50">{w.title}</h3>
               <p className="mt-2 flex-1 text-sm leading-relaxed text-zinc-400">{w.body}</p>
               <Link href={w.href} className="mt-5 inline-flex min-h-[44px] items-center font-medium text-kas-300 hover:text-kas-200 hover:underline">

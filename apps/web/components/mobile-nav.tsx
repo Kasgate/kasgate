@@ -224,7 +224,6 @@ export function MobileNav() {
               >
                 {authLink.label}
               </Link>
-              <NetworkSwitchLink variant="mobile" />
             </div>
           </nav>
         </div>

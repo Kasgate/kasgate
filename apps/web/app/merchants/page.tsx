@@ -23,7 +23,7 @@ export default async function MerchantsPage() {
   const listStoreHref = merchantCtaHref((await readSessionToken()) !== null, SHOWCASE_DASHBOARD_PATH);
 
   return (
-    <div className="mx-auto min-w-0 max-w-6xl px-4 py-10" data-merchants-page="">
+    <div className="retail-page"><div className="mx-auto min-w-0 max-w-6xl px-4 py-10" data-merchants-page="">
       <div className="mb-8 flex flex-wrap items-end justify-between gap-3">
         <div className="min-w-0">
           <p className="mb-3 text-sm font-medium text-kas-300">The Payment Layer for Humans and AI</p>
@@ -60,6 +60,6 @@ export default async function MerchantsPage() {
           </Link>
         </section>
       )}
-    </div>
+    </div></div>
   );
 }
