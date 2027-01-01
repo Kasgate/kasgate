@@ -70,7 +70,7 @@ export default async function DirectoryPage() {
       <TrustGuarantees className="mt-8" />
 
       <p className="mt-8 text-sm text-zinc-400" data-directory-mcp-link="">
-        Want an agent built on AI to pay for these APIs?{" "}
+        Want apps and agents to pay for these APIs?{" "}
         <Link href="/docs/mcp" className="text-kas-400 hover:underline">
           Set up the MCP server and agent wallet
         </Link>

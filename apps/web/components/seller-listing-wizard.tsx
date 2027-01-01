@@ -182,7 +182,7 @@ export function SellerListingWizard({ initialSignedIn }: { initialSignedIn: bool
           {(
             [
               ["api", "API", "A public HTTPS API that buyers pay per call."],
-              ["agent", "Agent", "An agent built on AI that others connect to over REST, Webhook, MCP or A2A."],
+              ["agent", "Agent", "An agent that others connect to over REST, Webhook, MCP or A2A."],
             ] as const
           ).map(([value, label, hint]) => (
             <label
@@ -389,7 +389,7 @@ export function SellerListingWizard({ initialSignedIn }: { initialSignedIn: bool
                   Publish to public directory (<code className="font-mono text-xs">/v1/directory</code> and <code className="font-mono text-xs">/openapi.json</code>)
                 </span>
                 <span className="mt-1 block text-xs text-zinc-500">
-                  On by default. Listed APIs appear on the directory page and in the machine readable feeds that agents built on AI read. You can change this later in your dashboard.
+                  On by default. Listed APIs appear on the directory page and in the machine readable feeds that apps and agents read. You can change this later in your dashboard.
                 </span>
               </span>
             </label>

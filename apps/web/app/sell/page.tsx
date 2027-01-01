@@ -26,7 +26,7 @@ export default async function SellPage() {
         )}
       </div>
       <p className="mb-8 max-w-2xl text-sm text-zinc-400">
-        A 3 step wizard for API and data owners. Paste your public API URL, set a price per call in KAS or USD, and get a live paid link that agents built on AI and
+        A 3 step wizard for API and data owners. Paste your public API URL, set a price per call in KAS or USD, and get a live paid link that agents and
         developers can pay per call. Sign in with a 6 digit email code, a passkey, or your Kaspa wallet. Building an agent instead?{" "}
         <Link href="/docs/mcp" className="text-kas-400 hover:underline">
           See the MCP server guide
