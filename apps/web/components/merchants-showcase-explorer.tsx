@@ -168,7 +168,7 @@ export function MerchantsShowcaseExplorer({ initial, listStoreHref = STORE_ONBOA
   const [channel, setChannel] = useState("all");
 
   const merchants = initial.merchants;
-  const approvedCount = Math.max(initial.total, merchants.length);
+  const approvedCount = initial.total;
   const filtersActive = query.trim() !== "" || category !== "all" || channel !== "all";
   const filtered = useMemo(() => filterMerchants(merchants, query, category, channel), [merchants, query, category, channel]);
   const founding = shouldShowFoundingMerchants(approvedCount);

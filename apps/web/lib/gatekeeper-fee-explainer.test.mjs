@@ -18,7 +18,7 @@ function gatekeeperFeeSompi(priceSompi) {
 }
 
 const fees = read("app/legal/fees/page.tsx");
-const gatekeeperSection = fees.slice(fees.indexOf('id: "gatekeeper"'), fees.indexOf('id: "swap"'));
+const gatekeeperSection = fees.slice(fees.indexOf('id: "gatekeeper"'), fees.indexOf('id: "kasrelay"'));
 
 test("gateway fee split: 0.6 KAS call sends 0.4 KAS to the owner and 0.2 KAS as the fee", () => {
   const price = 60_000_000n;

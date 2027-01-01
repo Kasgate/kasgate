@@ -4862,7 +4862,7 @@ paths:
       - public
       operationId: listPublicMerchants
       summary: List merchants accepting KasGate
-      description: Public showcase of approved merchants that opted in and accept KasGate payments. Empty or whitespace
+      description: Public showcase of approved merchants that opted in and accept KasGate payments. Internal or test merchants stay listed, but they are excluded from the total and from the category and channel type counts. Empty or whitespace
         only category, channel_type and q mean no filter.
       security: []
       parameters:
