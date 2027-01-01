@@ -180,6 +180,9 @@ async with KasGateClient(PRIVATE_KEY_HEX) as client:
             Read GateKeeper docs
             <ArrowRight className="h-4 w-4" aria-hidden />
           </Link>
+          <Link href="/sell" className="btn-primary px-5 py-2.5">
+            Sell your API
+          </Link>
           <a href="#live-health" className="btn-secondary px-5 py-2.5">
             <Activity className="h-4 w-4" aria-hidden />
             Live health feed

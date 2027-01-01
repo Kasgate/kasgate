@@ -168,6 +168,9 @@ export default async function LandingPage() {
                 Pay per call APIs, one line MCP setup, scoped agent budgets, and free trials with direct HTTP 402 settlement.
               </p>
               <div className="mt-5 flex flex-wrap items-center gap-2.5">
+                <Link href="/sell" className="btn-primary min-h-[44px] px-4 py-2 text-sm">
+                  Sell your API
+                </Link>
                 <Link href="/directory" className="btn-primary min-h-[44px] px-4 py-2 text-sm">
                   Browse API Directory
                   <ArrowRight className="h-4 w-4" aria-hidden />
