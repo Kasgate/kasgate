@@ -66,7 +66,7 @@ export function ChannelsPanel({ reloadKey, onUnauthorized }: { reloadKey: number
             <span className="badge border-amber-800 bg-amber-950/50 text-amber-300">{IS_TESTNET ? "Testnet" : "Mainnet"}</span>
           </div>
           <p className="text-xs text-zinc-500">
-            Non-custodial payment channels on {IS_TESTNET ? "Testnet-10" : "Kaspa mainnet"}. Amounts are KAS plus exact sompi. The gateway has no USD-at-settlement value for channels, so none is shown.
+            Non custodial payment channels on {IS_TESTNET ? "Testnet-10" : "Kaspa mainnet"}. Amounts are KAS plus exact sompi. The gateway has no USD-at-settlement value for channels, so none is shown.
           </p>
         </div>
         <div className="flex items-center gap-2">

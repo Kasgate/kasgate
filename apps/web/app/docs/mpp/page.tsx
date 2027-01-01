@@ -158,7 +158,7 @@ curl -sS "${keysUrl}"`;
         )}
       </div>
       <p className="mt-4 text-zinc-400">
-        GateKeeper speaks the Machine Payments Protocol (MPP) with <code className="font-mono text-zinc-300">method=&quot;kaspa&quot;</code>, so AI
+        GateKeeper speaks the Machine Payments Protocol (MPP) with <code className="font-mono text-zinc-300">method=&quot;kaspa&quot;</code>, so 
         agents and other HTTP clients can pay for calls in KAS using the standard <code className="font-mono text-zinc-300">Payment</code>{" "}
         authentication scheme from <code className="font-mono text-zinc-300">draft-httpauth-payment-01</code>. The rail is fully additive: the same
         HTTP 402 response also carries the existing <code className="font-mono text-zinc-300">x402</code> and{" "}

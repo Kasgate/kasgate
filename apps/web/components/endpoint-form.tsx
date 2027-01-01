@@ -115,15 +115,15 @@ function StandardEndpointForm(props: Props) {
     }
     if (headerName.trim() !== "" || headerValue !== "") {
       if (!HEADER_NAME_RE.test(headerName.trim())) out.header = "Enter a valid header name";
-      else if (headerValue === "" || /[\r\n]/.test(headerValue)) out.header = "Enter a single-line header value";
+      else if (headerValue === "" || /[\r\n]/.test(headerValue)) out.header = "Enter a single line header value";
     }
     return out;
   }, [name, upstreamUrl, currency, sompi, micros, methods, slug, headerName, headerValue, props.mode, pricing, prepaidOnly, metered, unitPrice, maxUnits, freeTrials, dailyCap, expiryDays, privateEnabled, privatePubkey, privateXpub]);
 
   const minPriceHint = prepaidOnly
     ? currency === "USD"
-      ? "Entered in dollars and debited from the buyer's prepaid balance at the KAS amount locked when they ask for the call; no on-chain minimum."
-      : "Debited from the buyer's prepaid balance per call; any positive amount (no on-chain minimum)."
+      ? "Entered in dollars and debited from the buyer's prepaid balance at the KAS amount locked when they ask for the call; no onchain minimum."
+      : "Debited from the buyer's prepaid balance per call; any positive amount (no onchain minimum)."
     : currency === "USD"
       ? pricing.status === "ready"
         ? `Entered in dollars. Buyers pay the KAS equivalent at the rate locked when they call, and never less than ${formatKas(pricing.minPrice)} KAS.`
@@ -322,7 +322,7 @@ function StandardEndpointForm(props: Props) {
         <details className="rounded-lg border border-zinc-800 bg-zinc-950/50 px-4 py-3 text-sm">
           <summary className="cursor-pointer text-zinc-400">Advanced: custom slug</summary>
           <div className="mt-3">
-            <Field label="Slug" htmlFor={`${uid}-slug`} error={show("slug")} hint="Leave empty to auto-generate from the name.">
+            <Field label="Slug" htmlFor={`${uid}-slug`} error={show("slug")} hint="Leave empty to automatically generate from the name.">
               <input id={`${uid}-slug`} className="input font-mono" value={slug} onChange={(e) => setSlug(e.target.value)} placeholder="weather-api" autoComplete="off" spellCheck={false} />
             </Field>
           </div>
@@ -331,10 +331,10 @@ function StandardEndpointForm(props: Props) {
 
       <Toggle id={`${uid}-listed`} checked={listed} onChange={setListed} label="List in the public agent directory and manifest" />
       <div>
-        <Toggle id={`${uid}-prepaid`} checked={prepaidOnly} onChange={setPrepaidOnly} label="Prepaid only (micro-pricing below the on-chain minimum)" />
+        <Toggle id={`${uid}-prepaid`} checked={prepaidOnly} onChange={setPrepaidOnly} label="Prepaid only (micro pricing below the onchain minimum)" />
         <p className="mt-1.5 text-xs text-zinc-500">
-          Buyers deposit once on-chain (at least 0.6 KAS; you receive the deposit minus the platform fee) and each call is a signed debit from
-          that balance. Without this, the endpoint accepts both per-call payments and prepaid debits.
+          Buyers deposit once onchain (at least 0.6 KAS; you receive the deposit minus the platform fee) and each call is a signed debit from
+          that balance. Without this, the endpoint accepts both per call payments and prepaid debits.
         </p>
       </div>
       <div className="rounded-lg border border-zinc-800 bg-zinc-950/50 p-4">
@@ -357,10 +357,10 @@ function StandardEndpointForm(props: Props) {
               <input id={`${uid}-private-pubkey`} className="input font-mono" value={privatePubkey} onChange={(e) => setPrivatePubkey(e.target.value)} placeholder="64 lowercase hex characters" autoComplete="off" spellCheck={false} maxLength={200} />
             </Field>
             <Field
-              label="Watch-only xpub"
+              label="Watch only xpub"
               htmlFor={`${uid}-private-xpub`}
               error={show("privateXpub")}
-              hint="Your account-level (m/44'/111111'/0') watch-only extended public key, starting with kpub or ktub. Never paste an extended private key (kprv/ktrv) or a seed phrase."
+              hint="Your account level (m/44'/111111'/0') watch only extended public key, starting with kpub or ktub. Never paste an extended private key (kprv/ktrv) or a seed phrase."
             >
               <input id={`${uid}-private-xpub`} className="input font-mono" value={privateXpub} onChange={(e) => setPrivateXpub(e.target.value)} placeholder="kpub… or ktub…" autoComplete="off" spellCheck={false} maxLength={200} />
             </Field>
@@ -415,7 +415,7 @@ function StandardEndpointForm(props: Props) {
             Cancel
           </button>
         ) : null}
-        {props.mode === "create" ? <span className="text-xs text-zinc-500">Payouts go to your {ADDRESS_PREFIX} address, non-custodially.</span> : null}
+        {props.mode === "create" ? <span className="text-xs text-zinc-500">Payouts go to your {ADDRESS_PREFIX} address, without custody.</span> : null}
       </div>
     </form>
   );

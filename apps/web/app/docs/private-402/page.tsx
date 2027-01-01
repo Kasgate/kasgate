@@ -59,7 +59,7 @@ export default function Private402DocsPage() {
       <h2 className="mt-10 text-xl font-medium text-zinc-100">What is not hidden</h2>
       <ul className="mt-3 list-disc space-y-3 pl-5 text-sm text-zinc-400">
         <li>Payment headers and the 402 payment challenge, which stay readable so the payment can be checked as usual.</li>
-        <li>Amounts: what was paid is still visible, including on-chain for on-chain payments.</li>
+        <li>Amounts: what was paid is still visible, including onchain for onchain payments.</li>
         <li>Timing and size: when a call happens and roughly how large it is.</li>
         <li>
           The request path, query string and method are not encrypted. They are visible on the wire, to KasGate and to the seller. Don&apos;t put secrets
@@ -70,8 +70,8 @@ export default function Private402DocsPage() {
 
       <h2 className="mt-10 text-xl font-medium text-zinc-100">{IS_TESTNET ? "Testnet only" : "Availability"}</h2>
       <p className="mt-3 text-sm text-zinc-400">
-        {IS_TESTNET ? "Private 402 runs on Kaspa testnet-10 only. Trying to turn it on elsewhere is refused. Payments use free testnet KAS, not real money." : "Private 402 is not enabled for Mainnet yet; trying to turn it on is refused."} It can be turned on for any endpoint with a fixed KAS price, whether the endpoint is prepaid only or also accepts on-chain
-        payments. USD-priced and metered endpoints can&apos;t use it.
+        {IS_TESTNET ? "Private 402 runs on Kaspa testnet-10 only. Trying to turn it on elsewhere is refused. Payments use free testnet KAS, not real money." : "Private 402 is not enabled for Mainnet yet; trying to turn it on is refused."} It can be turned on for any endpoint with a fixed KAS price, whether the endpoint is prepaid only or also accepts onchain
+        payments. USD priced and metered endpoints can&apos;t use it.
       </p>
 
       <h2 className="mt-10 text-xl font-medium text-zinc-100">For sellers: turning it on</h2>
@@ -79,15 +79,15 @@ export default function Private402DocsPage() {
         <li>
           Generate an X25519 keypair on your own machine with an SDK helper: <code className="break-words font-mono text-zinc-300">generatePrivate402Keypair()</code> in
           JavaScript, or <code className="break-words font-mono text-zinc-300">SellerKey.<wbr />generate_file(<wbr />&quot;/secure/<wbr />private402.key&quot;)</code> in Python, which writes the
-          private key to a file only you can read. Keep that file out of source control, and publish only the 64-character hex public key.
+          private key to a file only you can read. Keep that file out of source control, and publish only the 64 character hex public key.
         </li>
         <li>
-          Export your account-level extended public key at <code className="break-words font-mono text-zinc-300">m/44&apos;/111111&apos;/0&apos;</code> from your wallet or key
-          tool, on your own machine. It is watch-only and starts with kpub or ktub. Never share your seed phrase or an extended private key (kprv or ktrv).
+          Export your account level extended public key at <code className="break-words font-mono text-zinc-300">m/44&apos;/111111&apos;/0&apos;</code> from your wallet or key
+          tool, on your own machine. It is watch only and starts with kpub or ktub. Never share your seed phrase or an extended private key (kprv or ktrv).
         </li>
         <li>
           In the dashboard, open the endpoint form, turn on <span className="text-zinc-200">{IS_TESTNET ? "Private 402 (testnet)" : "Private 402"}</span>, and paste the X25519
-          public key and the watch-only xpub. Make sure the endpoint has a fixed KAS price, then save. It can be prepaid only or accept on-chain
+          public key and the watch only xpub. Make sure the endpoint has a fixed KAS price, then save. It can be prepaid only or accept onchain
           payments.
         </li>
         <li>
@@ -104,12 +104,12 @@ export default function Private402DocsPage() {
         error instead of sending or returning plaintext.
       </p>
       <div className="mt-4 space-y-3">
-        <CodeBlock code={networkSample(PY_ONCHAIN_SNIPPET)} title="python: pay on-chain per call" />
+        <CodeBlock code={networkSample(PY_ONCHAIN_SNIPPET)} title="python: pay onchain per call" />
         <CodeBlock code={networkSample(PY_SNIPPET)} title="python: pay from prepaid credit" />
-        <CodeBlock code={networkSample(JS_SNIPPET)} title="javascript: pay on-chain per call" />
+        <CodeBlock code={networkSample(JS_SNIPPET)} title="javascript: pay onchain per call" />
       </div>
       <p className="mt-3 text-sm text-zinc-400">
-        {IS_TESTNET ? "In this testnet phase, free" : "Free"} trial calls are encrypted in the Python SDK, and the JavaScript SDK refuses trial calls in privateMode. Payment-channel calls stay plaintext. Receipts still work: they are computed over the
+        {IS_TESTNET ? "In this testnet phase, free" : "Free"} trial calls are encrypted in the Python SDK, and the JavaScript SDK refuses trial calls in privateMode. Payment channel calls stay plaintext. Receipts still work: they are computed over the
         encrypted bytes as sent and received.
       </p>
 

@@ -97,7 +97,7 @@ export function buildPayFeePreview(input: PayFeePreviewInput): FeePreviewLine[] 
       label: SWAP_SPREAD_LABEL,
       value: spread === null || !Number.isInteger(spread) || spread < 0 ? "Shown with the quote" : bpsText(spread),
       detail: order !== null && spread !== null && Number.isInteger(spread) && spread >= 0 ? "\u2248 " + kas((order * BigInt(spread)) / 10_000n) : null,
-      note: "The locked fixed-rate quote includes conversion, network and swap liquidity partner costs. The exact KAS sent and the exact stablecoin received are shown before you confirm.",
+      note: "The locked fixed rate quote includes conversion, network and swap liquidity partner costs. The exact KAS sent and the exact stablecoin received are shown before you confirm.",
     });
   }
   return lines;
@@ -128,7 +128,7 @@ export function buildCallFeePreview(input: CallFeePreviewInput): FeePreviewLine[
       label: "KasGate Fee",
       value: kas(split.fee),
       detail: GATEKEEPER_FEE_RULE_TEXT,
-      note: "1.0% of the price, rounded up, never below the on-chain output floor. Taken from the price; the buyer pays nothing extra.",
+      note: "1.0% of the price, rounded up, never below the onchain output floor. Taken from the price; the buyer pays nothing extra.",
     },
     {
       key: "network_fee",

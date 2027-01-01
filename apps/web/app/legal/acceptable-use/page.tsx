@@ -10,7 +10,7 @@ const PROHIBITED = [
   "Anything illegal where you or your buyers are, or that helps someone break the law.",
   "Drugs, controlled substances and drug paraphernalia; prescription medicine without the required licence.",
   "Weapons, ammunition, explosives and their parts.",
-  "Sexual content involving minors, non-consensual content, or any content that exploits people.",
+  "Sexual content involving minors, non consensual content, or any content that exploits people.",
   "Stolen goods or data, counterfeit or pirated goods, and anything that infringes someone else's rights.",
   "Fraud, scams, pyramid or Ponzi schemes, fake investment returns and deceptive offers.",
   "Gambling, lotteries or betting without the required licence.",
@@ -54,7 +54,7 @@ export default function AcceptableUsePage() {
           title: "Enforcement",
           body: (
             <p>
-              We may remove endpoints or listings, block checkouts or suspend accounts that break this policy. KasGate is non-custodial, so enforcement never touches funds
+              We may remove endpoints or listings, block checkouts or suspend accounts that break this policy. KasGate is non custodial, so enforcement never touches funds
               in anyone&apos;s wallet. Swap providers apply their own rules too.
             </p>
           ),

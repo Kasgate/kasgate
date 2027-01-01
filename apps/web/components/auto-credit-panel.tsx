@@ -52,7 +52,7 @@ function FailedDeliveryPolicy({ onUnauthorized }: { onUnauthorized: () => void }
       setSaved(
         next.enabled
           ? `Saved: failed paid calls settling from now on are credited${next.credit_timeouts ? ", timeouts included" : " (timeouts excluded)"}.`
-          : "Saved: auto-credit is off for calls settling from now on. Calls already paid keep the policy they settled under.",
+          : "Saved: automatic credit is off for calls settling from now on. Calls already paid keep the policy they settled under.",
       );
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) onUnauthorized();
@@ -65,7 +65,7 @@ function FailedDeliveryPolicy({ onUnauthorized }: { onUnauthorized: () => void }
   return (
     <div className="card space-y-3 p-4" aria-labelledby="auto-credit-policy-heading" role="group">
       <h3 id="auto-credit-policy-heading" className="text-sm font-medium text-zinc-100">
-        Auto-credit policy
+        Automatic credit policy
       </h3>
       {policy === null && !error ? <Spinner label="Loading policy…" /> : null}
       {policy ? (
@@ -150,11 +150,11 @@ export function AutoCreditPanel({ reloadKey, onUnauthorized }: { reloadKey: numb
         <div>
           <h2 id="auto-credit-heading" className="flex items-center gap-2 text-lg font-medium text-zinc-100">
             <LifeBuoy className="h-4 w-4 text-violet-300" aria-hidden />
-            Failed-call credits
+            Failed call credits
           </h2>
           <p className="max-w-3xl text-xs text-zinc-500">
             When a paid call&apos;s upstream fails for good (redelivery used up or its window closed), your share of that payment becomes prepaid credit
-            for the buyer at your endpoints. It only pays for calls, is never refunded on-chain, and nothing moves on-chain. The platform fee is not
+            for the buyer at your endpoints. It only pays for calls, is never refunded onchain, and nothing moves onchain. The platform fee is not
             reversed.
           </p>
         </div>
@@ -189,9 +189,9 @@ export function AutoCreditPanel({ reloadKey, onUnauthorized }: { reloadKey: numb
               <th className="th">Buyer</th>
               <th className="th">Endpoint · call tx</th>
               <th className="th">Why</th>
-              <th className="th text-right">Paid on-chain</th>
+              <th className="th text-right">Paid onchain</th>
               <th className="th text-right">Platform fee (kept)</th>
-              <th className="th text-right">Credited (call-only)</th>
+              <th className="th text-right">Credited (call only)</th>
               <th className="th text-right" title="Credited KAS at the KAS/USD rate the call settled at">USD at settlement</th>
               <th className="th text-right">Not credited (cap)</th>
               <th className="th text-right">Balance after</th>
@@ -241,7 +241,7 @@ export function AutoCreditPanel({ reloadKey, onUnauthorized }: { reloadKey: numb
             ))}
           </tbody>
         </table>
-        {!loading && credits.length === 0 ? <div className="td py-8 text-center text-zinc-500">{slug ? "No failed-call credits for this endpoint." : "No failed-call credits yet."}</div> : null}
+        {!loading && credits.length === 0 ? <div className="td py-8 text-center text-zinc-500">{slug ? "No failed call credits for this endpoint." : "No failed call credits yet."}</div> : null}
         {loading ? (
           <div className="border-t border-zinc-800 px-4 py-3">
             <Spinner label="Loading credits…" />

@@ -3,7 +3,7 @@ import { PosCounter } from "@/components/pos-counter";
 
 export const metadata: Metadata = {
   title: "POS Counter Mode",
-  description: "Full-screen non-custodial Kaspa countertop register with read-only staff PINs.",
+  description: "Full screen non custodial Kaspa countertop register with read only staff PINs.",
   robots: { index: false, follow: false },
 };
 

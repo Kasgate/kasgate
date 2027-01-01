@@ -233,7 +233,7 @@ export function PaymentLinksPanel({ reloadKey, onUnauthorized, onJumpToPayout }:
             Payment links
           </h3>
           <p className="text-xs text-zinc-500">
-            No-code hosted checkout links ready to drop into invoices, social bios, or DMs.
+            No code hosted checkout links ready to drop into invoices, social bios, or DMs.
           </p>
         </div>
         <button
@@ -409,7 +409,7 @@ export function PaymentLinksPanel({ reloadKey, onUnauthorized, onJumpToPayout }:
               onChange={(e) => setReusable(e.target.checked)}
               data-testid="pl-reusable"
             />
-            Reusable link (uncheck for a single-use invoice link)
+            Reusable link (uncheck for a single use invoice link)
           </label>
 
           {formError ? (
@@ -471,7 +471,7 @@ export function PaymentLinksPanel({ reloadKey, onUnauthorized, onJumpToPayout }:
                     <span className="badge border-zinc-700 bg-zinc-900 font-mono text-[11px] text-zinc-300">
                       {link.settlement_asset}
                     </span>
-                    <span className="text-[11px] text-zinc-500">{link.reusable ? "Reusable" : "Single-use"}</span>
+                    <span className="text-[11px] text-zinc-500">{link.reusable ? "Reusable" : "Single use"}</span>
                   </div>
                   <p className="text-xs text-zinc-400">
                     {link.amount_mode === "fixed"

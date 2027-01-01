@@ -36,9 +36,9 @@ export function FeeSplitView({ totalSompi, minOutput }: { totalSompi: bigint; mi
       </dl>
       <p className="text-xs text-zinc-500">
         {flat
-          ? `Prices up to ${formatKas(flatFeeMaxPriceSompi(minOutput))} KAS pay the flat ${formatKas(minOutput)} KAS fee (the on-chain output floor); above that the fee is 1.0%.`
-          : "1.0% of the price, rounded up, and never below the on-chain output floor."}{" "}
-        Two exact outputs in one transaction: outputs[0] to you, outputs[1] to the KasGate treasury. Non-custodial.
+          ? `Prices up to ${formatKas(flatFeeMaxPriceSompi(minOutput))} KAS pay the flat ${formatKas(minOutput)} KAS fee (the onchain output floor); above that the fee is 1.0%.`
+          : "1.0% of the price, rounded up, and never below the onchain output floor."}{" "}
+        Two exact outputs in one transaction: outputs[0] to you, outputs[1] to the KasGate treasury. Non custodial.
       </p>
       <FeePreview lines={buildCallFeePreview({ priceSompi: totalSompi, minOutputSompi: minOutput })} title="What the buyer sees before signing" />
     </div>

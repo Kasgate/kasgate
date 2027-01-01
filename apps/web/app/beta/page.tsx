@@ -26,14 +26,14 @@ export default async function BetaPage() {
       </span>
       <h1 className="mt-4 text-3xl font-bold tracking-tight text-zinc-50">KasGate testnet guide</h1>
       <p className="mt-4 text-zinc-400">
-        KasGate wraps any HTTP API in a pay-per-call paywall settled on Kaspa. A merchant registers an upstream URL and a price in KAS and gets a proxy URL. A buyer
-        (a person or an AI agent) calling that URL receives HTTP 402 with exact payment terms, signs one Kaspa transaction that pays the merchant and the platform fee
-        directly, and retries; KasGate verifies the payment on-chain and forwards the call upstream. Funds never pass through KasGate.
+        KasGate wraps any HTTP API in a pay per call paywall settled on Kaspa. A merchant registers an upstream URL and a price in KAS and gets a proxy URL. A buyer
+        (a person or an agent) calling that URL receives HTTP 402 with exact payment terms, signs one Kaspa transaction that pays the merchant and the platform fee
+        directly, and retries; KasGate verifies the payment onchain and forwards the call upstream. Funds never pass through KasGate.
       </p>
       <div className="mt-6 rounded-lg border border-amber-800/70 bg-amber-950/40 px-4 py-3 text-sm text-amber-200">
         This guide covers testing on Kaspa testnet-10 (TN10). Every payment here uses free testnet KAS, which has no value. KasGate is live on Mainnet: it is
-        non-custodial, so KasGate never holds funds or private keys. It has been internally red-teamed and has not yet had an independent security audit; an independent
-        third-party security audit is planned. Start with small amounts on mainnet.
+        non custodial, so KasGate never holds funds or private keys. It has gone through an internal security review and has not yet had an independent security audit; an independent
+        third party security audit is planned. Start with small amounts on mainnet.
       </div>
 
       <h2 className="mt-12 text-xl font-semibold text-zinc-100">Tester guide</h2>
@@ -49,7 +49,7 @@ export default async function BetaPage() {
           <p>
             In KasWare, change the network to <strong className="text-zinc-200">Testnet 10</strong>. KasGate expects the network{" "}
             <code className="font-mono text-kas-300">kaspa:testnet-10</code> and addresses starting with <code className="font-mono text-kas-300">kaspatest:</code>. The
-            sign-in step refuses other networks (mainnet, Testnet 11, Testnet 12) when KasWare reports them.
+            sign in step refuses other networks (mainnet, Testnet 11, Testnet 12) when KasWare reports them.
           </p>
         </Step>
 
@@ -74,12 +74,12 @@ export default async function BetaPage() {
         <Step n={5} title="Call the endpoint as a buyer">
           <p>
             Call your proxy URL (or any endpoint in the <Link href="/directory" className="text-kas-300 underline decoration-kas-700 underline-offset-2 hover:text-kas-200">directory</Link>)
-            with the Python buyer SDK, <code className="font-mono text-kas-300">kasgate-client</code>. It answers the 402, enforces a client-side spend cap, signs the
+            with the Python buyer SDK, <code className="font-mono text-kas-300">kasgate-client</code>. It answers the 402, enforces a client side spend cap, signs the
             payment with a funded TN10 key and retries. Setup and usage are in the <Ext href={BETA_LINKS.buyerSdk}>buyer SDK README</Ext>; the full walkthrough is in the{" "}
             <Ext href={BETA_LINKS.runbook}>runbook</Ext>. Use a separate buyer wallet from your merchant wallet.
           </p>
           <p className="mt-2">
-            Settlement happens on-chain before the upstream is called. If your upstream fails, the buyer is not refunded automatically; retrying with the same payment
+            Settlement happens onchain before the upstream is called. If your upstream fails, the buyer is not refunded automatically; retrying with the same payment
             redelivers without charging again, within a limited window.
           </p>
         </Step>

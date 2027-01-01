@@ -68,7 +68,7 @@ export function PrepaidPanel({ endpoints, reloadKey }: { endpoints: EndpointRead
             Prepaid credit
           </h2>
           <p className="text-xs text-zinc-500">
-            Deposits settle on-chain to your address (you receive the deposit minus the platform fee); balances are what buyers can still spend on your
+            Deposits settle onchain to your address (you receive the deposit minus the platform fee); balances are what buyers can still spend on your
             endpoints. Refunded debits (upstream failed) are returned to the buyer&apos;s balance. Spendable excludes credit held by an open refund request and
             is 0 once the credit has expired. Buyers can ask for unused credit back on the{" "}
             <Link href="/prepaid/refunds" className="text-kas-300 hover:underline">
@@ -115,9 +115,9 @@ export function PrepaidPanel({ endpoints, reloadKey }: { endpoints: EndpointRead
                 <th className="th text-right">Spendable</th>
                 <th className="th text-right">Refund hold</th>
                 <th className="th text-right">Refundable</th>
-                <th className="th text-right" title="Unspent failed-call credit: pays for calls first, never refunded on-chain">Call-only credit</th>
+                <th className="th text-right" title="Unspent failed call credit: pays for calls first, never refunded onchain">Call only credit</th>
                 <th className="th text-right">Deposited (credit)</th>
-                <th className="th text-right" title="Merchant shares of failed paid calls credited back (CONTRACT v2.14)">Failed-call credited</th>
+                <th className="th text-right" title="Merchant shares of failed paid calls credited back (CONTRACT v2.14)">Failed call credited</th>
                 <th className="th text-right">Debited</th>
                 <th className="th text-right">Refunded</th>
                 <th className="th text-right">Expired</th>

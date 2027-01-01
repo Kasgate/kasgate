@@ -48,7 +48,7 @@ export const PAY_WEBHOOK_EVENTS: readonly { type: string; description: string }[
   { type: "pay.kas_confirmed", description: "The buyer's KAS payment was confirmed on Kaspa testnet-10 L1." },
   { type: "pay.stablecoin_settled", description: "A stablecoin-rail checkout was settled 1:1 in the TN10 sandbox." },
   { type: "pay.reconciled", description: "An order reached reconciled: payment, payout and itemized receipt are matched." },
-  { type: "pay.refund_created", description: "A non-custodial refund instruction was created and awaits your wallet payout." },
+  { type: "pay.refund_created", description: "A non custodial refund instruction was created and awaits your wallet payout." },
   { type: "pay.refund_completed", description: "A refund payout was recorded (verified on L1, or simulated on the TN10 sandbox) and its refund receipt issued." },
 ];
 /** Demo-only KAS/USD rate (the gateway's FALLBACK_KAS_USD_RATE), labelled as such when /v1/pay is not reachable. */

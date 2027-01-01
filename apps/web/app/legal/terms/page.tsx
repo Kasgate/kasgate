@@ -26,7 +26,7 @@ export default function TermsPage() {
           body: (
             <>
               <p>
-                KasGate is non-custodial payment software for the Kaspa network. It quotes prices, tells buyers exactly what to pay, verifies payments on the Kaspa
+                KasGate is non custodial payment software for the Kaspa network. It quotes prices, tells buyers exactly what to pay, verifies payments on the Kaspa
                 blockchain, forwards paid API calls to the merchant&apos;s server and issues signed receipts. For Direct KAS checkout and pay per call APIs, payments go from the buyer&apos;s wallet directly to the
                 merchant&apos;s address (and, where a fee applies, to the KasGate fee address) in the same Kaspa transaction. For stablecoin rails, the buyer sends KAS to the instant swap partner&apos;s one time Kaspa deposit address, and the instant swap partner delivers the USDC or USDT to the merchant.
               </p>
@@ -76,7 +76,7 @@ export default function TermsPage() {
                 cannot be cancelled. Questions about an order, delivery or a refund go to the merchant first.
               </p>
               <p>
-                By paying through a KasGate checkout you also accept the <Link href="/legal/risk" className="text-kas-400 hover:underline">Risk &amp; Non-Custodial Disclaimer</Link>.
+                By paying through a KasGate checkout you also accept the <Link href="/legal/risk" className="text-kas-400 hover:underline">Risk &amp; Non Custodial Disclaimer</Link>.
               </p>
             </>
           ),
@@ -93,11 +93,11 @@ export default function TermsPage() {
         },
         {
           id: "third-parties",
-          title: "Third-party services",
+          title: "Third party services",
           body: (
             <p>
               Some features rely on others: the Kaspa network and its miners, wallet software such as KasWare, and, for stablecoin payouts, our swap liquidity partner. Those
-              services have their own terms, fees, limits and checks (including identity or anti-money-laundering reviews). KasGate does not control them and is not
+              services have their own terms, fees, limits and checks (including identity or anti money laundering reviews). KasGate does not control them and is not
               responsible for their availability or decisions.
             </p>
           ),
@@ -117,7 +117,7 @@ export default function TermsPage() {
           title: "Open source and content",
           body: (
             <p>
-              The KasGate source code is published under its open-source licence in the public repository. The KasGate name and logo identify the Service; please do not
+              The KasGate source code is published under its open source licence in the public repository. The KasGate name and logo identify the Service; please do not
               use them in a way that suggests we endorse you. You keep all rights to your own content and API responses.
             </p>
           ),
@@ -128,7 +128,7 @@ export default function TermsPage() {
           body: (
             <p>
               The Service is provided &quot;as is&quot; and &quot;as available&quot;, without warranties of any kind, to the extent the law allows. We do not promise that the Service will be
-              uninterrupted, error-free or fit for a particular purpose.
+              uninterrupted, error free or fit for a particular purpose.
             </p>
           ),
         },
@@ -149,7 +149,7 @@ export default function TermsPage() {
           body: (
             <p>
               You can stop using the Service at any time. We may suspend or end access for anyone who breaks these Terms or the Acceptable Use Policy, or where the law
-              requires it. Because the Service is non-custodial, suspension never touches funds in your wallet.
+              requires it. Because the Service is non custodial, suspension never touches funds in your wallet.
             </p>
           ),
         },

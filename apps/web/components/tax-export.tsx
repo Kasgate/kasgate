@@ -208,7 +208,7 @@ export function TaxExport({ range, onRangeChange, endpoints = [] }: { range: Dat
           ) : null}
         </div>
       </div>
-      <p className="mt-3 text-[11px] text-zinc-600">Built in your browser. CSV follows RFC 4180; cells that start with =, +, -, @, |, their full-width forms, or leading whitespace or control characters before them are prefixed with &apos; so spreadsheets never run them as formulas.</p>
+      <p className="mt-3 text-[11px] text-zinc-600">Built in your browser. CSV follows RFC 4180; cells that start with =, +, -, @, |, their full width forms, or leading whitespace or control characters before them are prefixed with &apos; so spreadsheets never run them as formulas.</p>
     </section>
   );
 }

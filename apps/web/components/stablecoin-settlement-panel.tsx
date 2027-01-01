@@ -252,7 +252,7 @@ export function StablecoinSettlementPanel({ onUnauthorized }: { onUnauthorized: 
             Stablecoin settlement
           </h2>
           <p className="mt-1 text-sm text-zinc-400">
-            Settle a pending KasGate Pay order in USDC on Base. Non-custodial: the buyer sends one {NETWORK_LABEL} transaction (two outputs, or one when no KasGate fee applies) and you receive the exact invoice amount.
+            Settle a pending KasGate Pay order in USDC on Base. Non custodial: the buyer sends one {NETWORK_LABEL} transaction (two outputs, or one when no KasGate fee applies) and you receive the exact invoice amount.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -369,7 +369,7 @@ export function StablecoinSettlementPanel({ onUnauthorized }: { onUnauthorized: 
               {(touched || payout) && payoutCheck && !payoutCheck.ok ? <span className="mt-1 block text-xs text-red-300">{payoutCheck.error}</span> : null}
             </label>
             <label className="block text-sm" htmlFor="sc-refund">
-              <span className="text-zinc-300">Buyer refund address (buyer-owned Kaspa address)</span>
+              <span className="text-zinc-300">Buyer refund address (buyer owned Kaspa address)</span>
               <input
                 id="sc-refund"
                 className="input mt-1 font-mono text-xs"
@@ -469,7 +469,7 @@ export function StablecoinSettlementPanel({ onUnauthorized }: { onUnauthorized: 
               <div className="flex flex-col gap-2 sm:flex-row">
                 <input
                   className="input min-w-0 flex-1 font-mono text-xs"
-                  placeholder={IS_TESTNET ? "Buyer's 64-hex TN10 txid" : "Buyer's 64-hex Kaspa txid"}
+                  placeholder={IS_TESTNET ? "Buyer's 64 hex TN10 txid" : "Buyer's 64 hex Kaspa txid"}
                   aria-label="Buyer KAS txid"
                   value={txid}
                   onChange={(e) => setTxid(e.target.value.trim())}

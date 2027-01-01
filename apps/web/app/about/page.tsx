@@ -25,9 +25,9 @@ export default function AboutPage() {
       <div className="grid items-start gap-10 lg:grid-cols-[minmax(0,1fr)_340px] lg:gap-14">
         <div className="min-w-0">
           <p className="text-xs font-medium uppercase tracking-wide text-kas-400">About</p>
-          <h1 className="mt-2 text-3xl font-bold tracking-tight text-zinc-50 sm:text-4xl lg:text-5xl">The Payment Layer for Humans and AI</h1>
+          <h1 className="mt-2 text-3xl font-bold tracking-tight text-zinc-50 sm:text-4xl lg:text-5xl">The Payment Layer for Humans and Agents</h1>
           <p className="mt-5 max-w-2xl text-base leading-relaxed text-zinc-300 sm:text-lg">
-            KasGate is non custodial payment infrastructure built on Kaspa so online stores, local merchants, APIs, and autonomous AI agents can accept instant payments without giving up custody of their funds.
+            KasGate is non custodial payment infrastructure built on Kaspa so online stores, local merchants, APIs, and autonomous agents can accept instant payments without giving up custody of their funds.
           </p>
 
           <section className="mt-12" aria-labelledby="why-we-built-kasgate">
@@ -39,7 +39,7 @@ export default function AboutPage() {
                 Traditional payment rails charge steep fees, hold payouts, and expose merchants to chargebacks, while most crypto payment tools still ask store owners to trust a custodial middleman. KasGate was built to fix both. Direct KAS payments go straight from buyer to merchant wallet on Kaspa mainnet in seconds, and merchants who prefer USD stability can auto settle into USDC or USDT without KasGate ever holding their funds.
               </p>
               <p>
-                On the developer side, GateKeeper brings native HTTP 402 pay per call monetization and MCP tooling to Kaspa, letting APIs and AI agents pay for resources programmatically with zero subscriptions or accounts.
+                On the developer side, GateKeeper brings native HTTP 402 pay per call monetization and MCP tooling to Kaspa, letting APIs and agents pay for resources programmatically with zero subscriptions or accounts.
               </p>
             </div>
           </section>

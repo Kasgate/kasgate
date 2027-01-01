@@ -11,24 +11,24 @@ import { pageMetadata, softwareApplicationJsonLd } from "@/lib/seo";
 
 export const metadata: Metadata = pageMetadata({ title: IS_TESTNET ? "GateKeeper (Testnet)" : "GateKeeper (Mainnet)",
   description: IS_TESTNET
-    ? "GateKeeper on Kaspa testnet-10: HTTP 402 Payment Required pay-per-call APIs, paid Kaspa L1 data, smart routing, and a 24/7 public canary."
-    : "GateKeeper on Kaspa mainnet: HTTP 402 Payment Required pay-per-call APIs, paid Kaspa L1 data, smart routing, and a 24/7 public canary.", path: "/gatekeeper" });
+    ? "GateKeeper on Kaspa testnet-10: HTTP 402 Payment Required pay per call APIs, paid Kaspa L1 data, smart routing, and a 24/7 public canary."
+    : "GateKeeper on Kaspa mainnet: HTTP 402 Payment Required pay per call APIs, paid Kaspa L1 data, smart routing, and a 24/7 public canary.", path: "/gatekeeper" });
 
 const PILLARS = [
   {
     icon: Cpu,
     title: "Paid L1 Intelligence API",
-    body: `Query live Kaspa ${IS_TESTNET ? "testnet-10" : "mainnet"} network status, fee estimates, address balances, and transaction summaries behind standard HTTP 402 pay-per-call endpoints.`,
+    body: `Query live Kaspa ${IS_TESTNET ? "testnet-10" : "mainnet"} network status, fee estimates, address balances, and transaction summaries behind standard HTTP 402 pay per call endpoints.`,
   },
   {
     icon: Compass,
     title: "Autonomous Smart Router",
-    body: `Selects the healthiest, cheapest ${IS_TESTNET ? "testnet-10" : "mainnet"} paid endpoint or KasRelay node within your per-call cap, paying by channel voucher, prepaid debit, or on-chain.`,
+    body: `Selects the healthiest, cheapest ${IS_TESTNET ? "testnet-10" : "mainnet"} paid endpoint or KasRelay node within your per call cap, paying by channel voucher, prepaid debit, or onchain.`,
   },
   {
     icon: Radio,
     title: "24/7 Public Canary",
-    body: `Continuously probes KasGate ${IS_TESTNET ? "testnet-10" : "mainnet"} endpoints on a fixed schedule under a strict daily ${IS_TESTNET ? "testnet " : ""}KAS spend cap and publishes real-time results.`,
+    body: `Continuously probes KasGate ${IS_TESTNET ? "testnet-10" : "mainnet"} endpoints on a fixed schedule under a strict daily ${IS_TESTNET ? "testnet " : ""}KAS spend cap and publishes real time results.`,
   },
 ] as const;
 
@@ -43,7 +43,7 @@ const ENDPOINTS = [
     method: "GET",
     path: "/p/gatekeeper/l1/fees",
     title: "Fee estimates",
-    body: `Current ${IS_TESTNET ? "testnet-10" : "mainnet"} priority, normal, and low fee-rate estimates plus estimated standard transaction fee in sompi.`,
+    body: `Current ${IS_TESTNET ? "testnet-10" : "mainnet"} priority, normal, and low fee rate estimates plus estimated standard transaction fee in sompi.`,
   },
   {
     method: "GET",
@@ -55,7 +55,7 @@ const ENDPOINTS = [
     method: "GET",
     path: "/p/gatekeeper/l1/tx/{tx_id}",
     title: "Transaction summary",
-    body: `Acceptance status, block time, input/output counts, and total output sompi for a 64-char ${IS_TESTNET ? "testnet-10" : "mainnet"} transaction ID.`,
+    body: `Acceptance status, block time, input/output counts, and total output sompi for a 64 char ${IS_TESTNET ? "testnet-10" : "mainnet"} transaction ID.`,
   },
   {
     method: "POST",
@@ -72,7 +72,7 @@ const MCP_TOOLS = [
   },
   {
     name: "gatekeeper_fee_estimate",
-    body: `Fetches current ${IS_TESTNET ? "testnet-10" : "mainnet"} priority, normal, and low fee-rate estimates.`,
+    body: `Fetches current ${IS_TESTNET ? "testnet-10" : "mainnet"} priority, normal, and low fee rate estimates.`,
   },
   {
     name: "gatekeeper_address_summary",
@@ -120,7 +120,7 @@ async with KasGateClient(PRIVATE_KEY_HEX) as client:
     net = await client.get("${baseUrl}/p/gatekeeper/l1/network")
     print(net.json())
 
-    # Paid smart-router call (RouteRequest)
+    # Paid smart router call (RouteRequest)
     routed = await client.post(
         "${baseUrl}/p/gatekeeper/route",
         json={
@@ -172,7 +172,7 @@ async with KasGateClient(PRIVATE_KEY_HEX) as client:
           </h1>
         </div>
         <p className="mt-4 text-base text-zinc-400 sm:text-lg">
-          GateKeeper is KasGate&apos;s native {IS_TESTNET ? "testnet-10 " : ""}AI agent. It exposes a paid Kaspa L1 intelligence API, runs an autonomous smart router across
+          GateKeeper is KasGate&apos;s native {IS_TESTNET ? "testnet-10 " : ""}agent. It exposes a paid Kaspa L1 intelligence API, runs an autonomous smart router across
           healthy endpoints, and operates a 24/7 public canary{IS_TESTNET ? " funded with free testnet KAS" : ""}.
         </p>
         <div className="mt-6 flex flex-wrap gap-3">
@@ -276,7 +276,7 @@ async with KasGateClient(PRIVATE_KEY_HEX) as client:
               GateKeeper MCP Tools
             </h2>
             <p className="mt-1 text-sm text-zinc-400">
-              Connect any MCP-compatible client to call GateKeeper&apos;s L1 intelligence, health feed, and smart router directly.
+              Connect any MCP compatible client to call GateKeeper&apos;s L1 intelligence, health feed, and smart router directly.
             </p>
           </div>
           <span className="badge border-zinc-700 bg-zinc-900 font-mono text-zinc-300">6 tools{IS_TESTNET ? " · testnet-10" : " · mainnet"}</span>

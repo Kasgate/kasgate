@@ -124,7 +124,7 @@ export function CurrencySettings({
             ))}
           </select>
           <p className="mt-1 text-xs text-zinc-500">
-            Pre-selected when you create payment links, POS charges, or checkout buttons.
+            Preselected when you create payment links, POS charges, or checkout buttons.
           </p>
         </div>
       </div>

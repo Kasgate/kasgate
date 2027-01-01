@@ -25,7 +25,7 @@ const EVENT_LABELS: Record<WebhookEventType, string> = {
   "prepaid.refund.payout_reverted": "Prepaid refund payout reverted",
   "prepaid.credit.expired": "Prepaid credit expired",
   "prepaid.credit.failed_delivery": "Failed call credited to prepaid",
-  "prepaid.credit.failed_delivery_shortfall": "Failed-call credit capped (shortfall)",
+  "prepaid.credit.failed_delivery_shortfall": "Failed call credit capped (shortfall)",
 };
 
 const STATUS_TONE: Record<WebhookDeliveryStatus, string> = {
@@ -84,7 +84,7 @@ function CreateWebhookForm({ onCreated }: { onCreated: (created: WebhookCreated)
           label="HTTPS endpoint URL"
           htmlFor={`${uid}-url`}
           error={touched && !urlCheck.ok ? urlCheck.error : null}
-          hint="Public HTTPS only. Private, loopback and link-local addresses are refused, also after DNS resolution."
+          hint="Public HTTPS only. Private, loopback and link local addresses are refused, also after DNS resolution."
         >
           <input id={`${uid}-url`} className="input font-mono" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://hooks.example.com/kasgate" inputMode="url" autoComplete="off" spellCheck={false} />
         </Field>

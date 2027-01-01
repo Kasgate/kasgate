@@ -591,7 +591,7 @@ export function BuyerRefunds({ initialSlug }: { initialSlug: string }) {
                 ) : null}
                 {signedCallOnly !== null ? (
                   <div>
-                    <dt className="label" title="Credit from failed paid calls: spent first by calls, never refunded on-chain">Call-only credit</dt>
+                    <dt className="label" title="Credit from failed paid calls: spent first by calls, never refunded onchain">Call only credit</dt>
                     <dd>
                       <KasAmount sompi={signedCallOnly} align="left" tone={signedCallOnly === "0" ? "text-zinc-500" : "text-violet-300"} />
                     </dd>
@@ -619,7 +619,7 @@ export function BuyerRefunds({ initialSlug }: { initialSlug: string }) {
                     Sign to see the full balance
                   </button>
                   <p className="text-[11px] text-zinc-500">
-                    Held, deposited, spent, refunded and expired amounts are shown only to the depositing key: KasWare signs a read-only message (it authorises nothing else).
+                    Held, deposited, spent, refunded and expired amounts are shown only to the depositing key: KasWare signs a read only message (it authorises nothing else).
                   </p>
                 </div>
               </>
@@ -672,7 +672,7 @@ export function BuyerRefunds({ initialSlug }: { initialSlug: string }) {
                   Sign to see your refund requests
                 </button>
                 <p className="text-[11px] text-zinc-500">
-                  Refund requests are shown only to the depositing key: KasWare signs a read-only message (it authorises nothing else).
+                  Refund requests are shown only to the depositing key: KasWare signs a read only message (it authorises nothing else).
                   {canSign ? null : " Connect the depositing KasWare account first."}
                 </p>
               </div>
@@ -779,7 +779,7 @@ export function BuyerRefunds({ initialSlug }: { initialSlug: string }) {
             </div>
             ) : null}
             <p className="text-xs text-zinc-500">
-              The merchant pays a refund on-chain to exactly this address for exactly the requested amount. Your balance drops only once that payment is seen on
+              The merchant pays a refund onchain to exactly this address for exactly the requested amount. Your balance drops only once that payment is seen on
               the network.
             </p>
           </section>
@@ -799,7 +799,7 @@ export function BuyerRefunds({ initialSlug }: { initialSlug: string }) {
                       </dd>
                     </div>
                     <div>
-                      <dt className="label" title="Spent first by calls; never paid back on-chain">Call-only credit (never refundable)</dt>
+                      <dt className="label" title="Spent first by calls; never paid back onchain">Call only credit (never refundable)</dt>
                       <dd>
                         <KasAmount sompi={lookup.credits.totals.credit_balance_sompi} align="left" tone="text-zinc-100" />
                       </dd>
@@ -824,7 +824,7 @@ export function BuyerRefunds({ initialSlug }: { initialSlug: string }) {
                           <th className="th">When</th>
                           <th className="th">Call</th>
                           <th className="th">Why</th>
-                          <th className="th text-right">Credited (call-only)</th>
+                          <th className="th text-right">Credited (call only)</th>
                           <th className="th text-right">Not credited (cap)</th>
                         </tr>
                       </thead>
@@ -874,12 +874,12 @@ export function BuyerRefunds({ initialSlug }: { initialSlug: string }) {
                     {busy === "credits" ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden /> : <Eye className="h-3.5 w-3.5" aria-hidden />}
                     Sign to see credits
                   </button>
-                  <p className="text-[11px] text-zinc-500">Shown only to the depositing key. Each page is one read-only KasWare signature (it authorises nothing else).</p>
+                  <p className="text-[11px] text-zinc-500">Shown only to the depositing key. Each page is one read only KasWare signature (it authorises nothing else).</p>
                 </div>
               )}
               <p className="text-[11px] text-zinc-500">
-                When a paid call fails for good, the merchant&apos;s share comes back to you as call-only credit: it pays for your next calls first and is never paid back
-                on-chain. The platform fee is not returned.
+                When a paid call fails for good, the merchant&apos;s share comes back to you as call only credit: it pays for your next calls first and is never paid back
+                onchain. The platform fee is not returned.
               </p>
             </div>
           </section>

@@ -45,7 +45,7 @@ test("internal swap provider ids are mapped to a generic public label", async ()
     assert.equal(swapProviderLabel(id), "Swap liquidity partner");
   }
   const auto = readFileSync(join(root, "lib/kasgate-pay-auto-js.ts"), "utf8");
-  assert.match(auto, /Fixed-rate quote from " \+ swapPartnerLabel\(q\.provider\)/);
+  assert.match(auto, /Fixed rate quote from " \+ swapPartnerLabel\(q\.provider\)/);
   const panel = readFileSync(join(root, "components/stablecoin-settlement-panel.tsx"), "utf8");
   assert.doesNotMatch(panel, /\{settlement\.provider\}/);
 });

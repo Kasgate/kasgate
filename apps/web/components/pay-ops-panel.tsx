@@ -229,7 +229,7 @@ function RefundModal({ order, onClose, onCompleted }: { order: PayOrder; onClose
   async function confirmPayout(refundId: string) {
     const hash = txHash.trim();
     if (!simulate && !sandboxOnlyRef.current && !isValidPayoutTxHash(hash)) {
-      setError(IS_TESTNET ? "Paste the 64-hex KAS payout transaction hash, or use the TN10 sandbox simulation where it is offered." : "Paste the 64-hex KAS payout transaction hash.");
+      setError(IS_TESTNET ? "Paste the 64 hex KAS payout transaction hash, or use the TN10 sandbox simulation where it is offered." : "Paste the 64 hex KAS payout transaction hash.");
       return;
     }
     setBusy(true);
@@ -262,7 +262,7 @@ function RefundModal({ order, onClose, onCompleted }: { order: PayOrder; onClose
             <h3 id="refund-title" className="text-lg font-medium text-zinc-100">
               Refund {order.order_id ?? shortHash(order.session_id, 8, 4)}
             </h3>
-            <p className="text-xs text-zinc-500">Non-custodial: KasGate never holds funds. You send the refund from your own wallet, then log its tx hash here.</p>
+            <p className="text-xs text-zinc-500">Non custodial: KasGate never holds funds. You send the refund from your own wallet, then log its tx hash here.</p>
           </div>
           <button type="button" className="btn-ghost px-2 py-1.5" onClick={onClose} aria-label="Close refund dialog">
             <X className="h-4 w-4" aria-hidden />
@@ -339,7 +339,7 @@ function RefundModal({ order, onClose, onCompleted }: { order: PayOrder; onClose
                 placeholder={asset === "KAS" ? kaspaPayPrefix() + "…" : "0x… (EVM address)"}
               />
               <p className={"mt-1 text-xs " + (recipientOk ? "text-zinc-500" : "text-red-400")}>
-                {recipientOk ? "Pre-filled from the captured payer address; edit it if the customer asked for another." : asset === "KAS" ? "Enter a " + kaspaPayPrefix() + " address with a valid checksum." : "Enter an EVM 0x address (Base / BNB)."}
+                {recipientOk ? "Prefilled from the captured payer address; edit it if the customer asked for another." : asset === "KAS" ? "Enter a " + kaspaPayPrefix() + " address with a valid checksum." : "Enter an EVM 0x address (Base / BNB)."}
               </p>
             </div>
             <div>
@@ -416,7 +416,7 @@ function RefundModal({ order, onClose, onCompleted }: { order: PayOrder; onClose
                     disabled={simulate}
                     value={txHash}
                     onChange={(e) => setTxHash(e.target.value.trim())}
-                    placeholder="64-hex tx hash from your wallet"
+                    placeholder="64 hex tx hash from your wallet"
                   />
                 </>
               )}
@@ -625,7 +625,7 @@ export function PayOpsPanel({
             <KasGateMark className="h-6 w-auto flex-none" />
             KasGate Pay operations
           </h2>
-          <p className="text-xs text-zinc-500">{IS_TESTNET ? "Testnet-10" : "Mainnet"} checkouts: order matching, reconciliation, non-custodial refunds and accounting exports.</p>
+          <p className="text-xs text-zinc-500">{IS_TESTNET ? "Testnet-10" : "Mainnet"} checkouts: order matching, reconciliation, non custodial refunds and accounting exports.</p>
         </div>
         <button type="button" className="btn-secondary px-3 py-1.5 text-xs" onClick={() => setTick((t) => t + 1)} disabled={loading}>
           <RotateCcw className="h-3.5 w-3.5" aria-hidden />

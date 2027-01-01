@@ -103,7 +103,7 @@ function Ext({ href, children }: { href: string; children: ReactNode }) {
 const HEADERS: { name: string; where: string; body: string }[] = [
   { name: "PAYMENT-REQUIRED", where: "402 response", body: "Base64(JSON) x402 v2 terms: an accepts list (the exact and kaspa-exact-v1 entries) with the kaspa-exact-v1 keys (amount in sompi, payTo, platformFee, nonce, expiresAt) also at the top level. The JSON body lists every scheme." },
   { name: "X-KasGate-Prepaid", where: "paid retry", body: "Base64(JSON{nonce, signature}): a debit of prepaid credit, signed by the depositing key." },
-  { name: "X-KasGate-Channel-Voucher", where: "paid retry", body: "The buyer-signed cumulative voucher of an open payment channel." },
+  { name: "X-KasGate-Channel-Voucher", where: "paid retry", body: "The buyer signed cumulative voucher of an open payment channel." },
   { name: "PAYMENT-SIGNATURE", where: "paid retry", body: "Base64(JSON{txId, rawTx, payerAddress, nonce, payerProof}): one signed Kaspa L1 transaction." },
   { name: "PAYMENT-RESPONSE", where: "200 after L1", body: "Base64(JSON{txId, settled, network, ...}); the signed receipt is at extensions.kasgate.receipt." },
   { name: "X-KasGate-Prepaid-Receipt", where: "200 after prepaid", body: "Base64(JSON) debit receipt; the signed receipt is its receipt field." },
@@ -165,7 +165,7 @@ export default function AnyLanguageDocsPage() {
           </li>
         ))}
       </ul>
-      <p className="mt-3 text-sm text-zinc-400">All of these values are Base64 (standard alphabet, padded) of JSON. Header names are case-insensitive.</p>
+      <p className="mt-3 text-sm text-zinc-400">All of these values are Base64 (standard alphabet, padded) of JSON. Header names are case insensitive.</p>
 
       <h3 id="three-ways-to-pay" className="mt-8 scroll-mt-20 text-base font-medium text-zinc-100">Three ways to pay</h3>
       <ul className="mt-3 list-disc space-y-3 pl-5 text-sm text-zinc-400">
@@ -177,7 +177,7 @@ export default function AnyLanguageDocsPage() {
         <li>
           <span className="text-zinc-200">Prepaid credit (X-KasGate-Prepaid).</span> Deposit once with <Code>POST /v1/prepaid/deposits</Code>, then for each call request a
           challenge from <Code>POST /v1/prepaid/challenge</Code>, sign the returned message with the depositing key (a Kaspa Schnorr signature, from an SDK helper or your own signer) and send <Code>Base64(JSON{"{nonce, signature}"})</Code>.
-          Prepaid-only endpoints answer 402 with their offer in <Code>accepts</Code> and no <Code>PAYMENT-REQUIRED</Code> header. See{" "}
+          Prepaid only endpoints answer 402 with their offer in <Code>accepts</Code> and no <Code>PAYMENT-REQUIRED</Code> header. See{" "}
           <Link href="/quickstart#buyers" className="text-kas-400 hover:underline">
             the SDK helpers
           </Link>
@@ -235,8 +235,8 @@ export default function AnyLanguageDocsPage() {
           the buyer called.
         </li>
         <li>
-          <Code>X-KasGate-Private-Index</Code> is a decimal index the gateway forwards to the seller for the per-session receive address derived from the seller&apos;s
-          watch-only key.
+          <Code>X-KasGate-Private-Index</Code> is a decimal index the gateway forwards to the seller for the per session receive address derived from the seller&apos;s
+          watch only key.
         </li>
         <li>The gateway strips any copy of these three headers a client sends and sets its own where defined.</li>
       </ul>
@@ -250,7 +250,7 @@ export default function AnyLanguageDocsPage() {
 
       <h2 className="mt-10 text-xl font-medium text-zinc-100">Receipts and ZK receipts</h2>
       <p className="mt-3 text-sm text-zinc-400">
-        Every paid call returns a gateway-signed <Code>kasgate-receipt-v1</Code> that commits to the payment and to a hash of the delivered response. Read it from the
+        Every paid call returns a gateway signed <Code>kasgate-receipt-v1</Code> that commits to the payment and to a hash of the delivered response. Read it from the
         receipt header above, or fetch the stored copy (kept for 8 days) with <Code>GET /v1/receipts/{"{txid}"}</Code>. Unknown or malformed ids return{" "}
         <Code>404 receipt_not_found</Code>. Check its <Code>gateway_signature</Code> against the published receipt signing key.
       </p>
@@ -258,7 +258,7 @@ export default function AnyLanguageDocsPage() {
         <CodeBlock title="shell" code={networkSample(RECEIPT_LOOKUP)} />
       </div>
       <p className="mt-3 text-sm text-zinc-400">
-        To commit a batch of receipts to one Merkle root with a zero-knowledge proof (verified in a local dry run, not broadcast), see the{" "}
+        To commit a batch of receipts to one Merkle root with a zero knowledge proof (verified in a local dry run, not broadcast), see the{" "}
         <Link href="/docs/zk-receipts" className="text-kas-400 hover:underline">
           ZK receipts trial
         </Link>

@@ -19,8 +19,8 @@ test("homepage KasGate Pay card is LIVE, and both product cards use Explore CTAs
   const liveBadge = 'badgeClass: "border-[#6bb5a3] bg-[#6bb5a3] text-[#0a1412]"';
   assert.ok(gk.includes('badge: "LIVE"') && gk.includes(liveBadge));
   assert.ok(pay.includes('badge: "LIVE"') && pay.includes(liveBadge), "KasGate Pay card shows the same green LIVE badge");
-  for (const s of ["KAS, USDC, and USDT", "Pay Links", "In-Person POS", "WooCommerce", "Shopify", "direct wallet settlement"]) assert.ok(pay.includes(s), s);
-  assert.ok(!/non-custodial|1:1 USDC payouts on Base/i.test(pay), "KasGate Pay card describes the full live suite");
+  for (const s of ["KAS, USDC, and USDT", "Pay Links", "In Person POS", "WooCommerce", "Shopify", "direct wallet settlement"]) assert.ok(pay.includes(s), s);
+  assert.ok(!/non[- ]custodial|1:1 USDC payouts on Base/i.test(pay), "KasGate Pay card describes the full live suite");
 });
 
 test("WooCommerce and Shopify cards and chips link to the on-site setup guides", () => {
@@ -67,7 +67,7 @@ test("/docs and /docs/pay cover the full live KasGate Pay suite with current cop
   const index = src("app/docs/page.tsx");
   for (const href of ["/docs/pay", "/docs/woocommerce", "/docs/shopify"]) assert.ok(index.includes('href: "' + href + '"'), "docs index links " + href);
   const pay = src("app/docs/pay/page.tsx");
-  for (const s of ['href: merchantHref, title: "Pay Links"', '"/dashboard#dash-pay"', 'href: "/pos"', 'href: "/docs/woocommerce"', 'href: "/docs/shopify"', "auto.js", "multi-chain USDC/USDT", "Automatic on-chain confirmation", "BIP-340 signed receipts", "/.well-known/kasgate-keys.json", "BUY_KAS_WITH_CARD_PATH", "CASH_OUT_KAS_PATH"]) {
+  for (const s of ['href: merchantHref, title: "Pay Links"', '"/dashboard#dash-pay"', 'href: "/pos"', 'href: "/docs/woocommerce"', 'href: "/docs/shopify"', "auto.js", "multichain USDC/USDT", "Automatic onchain confirmation", "BIP-340 signed receipts", "/.well-known/kasgate-keys.json", "BUY_KAS_WITH_CARD_PATH", "CASH_OUT_KAS_PATH"]) {
     assert.ok(pay.includes(s), "/docs/pay covers " + s);
   }
   assert.ok(!pay.includes("Mainnet Beta"), "/docs/pay no longer says Mainnet Beta");

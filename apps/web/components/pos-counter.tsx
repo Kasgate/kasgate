@@ -1369,7 +1369,7 @@ export function PosCounter({ initialMerchantId }: { initialMerchantId?: string }
               <div>
                 <h2 className="text-base font-semibold">Today&apos;s Register Receipts</h2>
                 <p className={"text-xs " + mutedTextClass}>
-                  Read-only · {receipts.length} {receipts.length === 1 ? "sale" : "sales"} ·{" "}
+                  Read only · {receipts.length} {receipts.length === 1 ? "sale" : "sales"} ·{" "}
                   {formatCentsUsd(confirmedTodayTotal)} confirmed
                 </p>
               </div>

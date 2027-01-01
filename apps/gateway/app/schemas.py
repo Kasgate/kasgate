@@ -3404,7 +3404,6 @@ class StablecoinQuoteOut(BaseModel):
     oracle_sources_used: int
     oracle_dispersion_bps: int
     spread_bps: int
-    partner_commission_bps: int
     min_amount_kas: str
     max_amount_kas: str
     treasury_address: str
@@ -3460,7 +3459,6 @@ class StablecoinConfigOut(BaseModel):
     fee_bearer: Literal["buyer"] = "buyer"
     platform_fee_bps: int
     platform_fee_min_sompi: int
-    partner_commission_bps: int = 0
     max_spread_bps: int
     pay_direct_l1_min_sompi: int = 2_667_000_000
     beta_max_checkout_usd: str

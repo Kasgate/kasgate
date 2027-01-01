@@ -59,7 +59,7 @@ const SURFACES: readonly Surface[] = [
     id: "pay-links",
     icon: <Link2 className={iconBox} aria-hidden />,
     title: "Pay Links",
-    body: "Shareable hosted checkout links for invoices, chats, and social posts. Send a link, the buyer pays in KAS or stablecoins, and KasGate confirms the payment on-chain automatically.",
+    body: "Shareable hosted checkout links for invoices, chats, and social posts. Send a link, the buyer pays in KAS or stablecoins, and KasGate confirms the payment onchain automatically.",
     href: STORE_ONBOARDING_PATH,
     cta: "Create a Pay Link",
     external: false,
@@ -67,10 +67,10 @@ const SURFACES: readonly Surface[] = [
   {
     id: "in-person-pos",
     icon: <Store className={iconBox} aria-hidden />,
-    title: "In-Person POS",
+    title: "In Person POS",
     body: "Register and counter checkout for physical stores. Staff unlock the register with a PIN, ring up a sale, and show a QR charge that confirms instantly on screen.",
     href: "/pos",
-    cta: "Open In-Person POS",
+    cta: "Open In Person POS",
     external: false,
   },
   {
@@ -138,11 +138,11 @@ type Highlight = { id: string; label: string; href?: string; external?: boolean;
 
 const HIGHLIGHTS: readonly Highlight[] = [
   { id: "pay-links", label: "Pay Links", href: "/dashboard#dash-pay" },
-  { id: "in-person-pos", label: "In-Person POS", href: "/pos" },
-  { id: "html-embed", label: "One-line HTML embed (auto.js)", href: "/docs/pay" },
+  { id: "in-person-pos", label: "In Person POS", href: "/pos" },
+  { id: "html-embed", label: "One line HTML embed (auto.js)", href: "/docs/pay" },
   { id: "woocommerce", label: "WooCommerce", href: "/docs/woocommerce", logo: <WooCommerceLogo className="h-4 w-auto" /> },
   { id: "shopify", label: "Shopify", href: "/docs/shopify", logo: <ShopifyLogo className="h-4 w-4" /> },
-  { id: "settlement", label: "Direct KAS and USDC/USDT multi-chain settlement", href: "/pay#pay-stablecoin" },
+  { id: "settlement", label: "Direct KAS and USDC/USDT multichain settlement", href: "/pay#pay-stablecoin" },
   { id: "buy-kas", label: "Buy KAS by card" },
   { id: "cash-out", label: "Cash out KAS" },
   { id: "dashboard", label: "Merchant Dashboard", href: STORE_ONBOARDING_PATH },

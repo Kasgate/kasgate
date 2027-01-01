@@ -4,7 +4,7 @@ import Link from "next/link";
 import { pageMetadata } from "@/lib/seo";
 
 export const metadata: Metadata = pageMetadata({ title: "ZK receipts trial (local dry run)",
-  description: "A research trial that commits a batch of receipts to one Merkle root and checks a zero-knowledge proof of it in a local dry run (nothing broadcast).", path: "/docs/zk-receipts" });
+  description: "A research trial that commits a batch of receipts to one Merkle root and checks a zero knowledge proof of it in a local dry run (nothing broadcast).", path: "/docs/zk-receipts" });
 
 export default function ZkReceiptsDocsPage() {
   return (
@@ -15,8 +15,8 @@ export default function ZkReceiptsDocsPage() {
       </div>
       <p className="mt-4 text-zinc-400">
         ZK receipts is a research trial. It takes a batch of up to 8 KasGate receipts, commits them to a single value called a Merkle root,
-        and builds a zero-knowledge proof of that commitment. So far the proof and the transaction that would carry it have only been
-        verified in a local dry run: nothing has been broadcast to {IS_TESTNET ? "Kaspa testnet-10 (or mainnet)" : "Kaspa"}, so there is no on-chain proof to check yet.
+        and builds a zero knowledge proof of that commitment. So far the proof and the transaction that would carry it have only been
+        verified in a local dry run: nothing has been broadcast to {IS_TESTNET ? "Kaspa testnet-10 (or mainnet)" : "Kaspa"}, so there is no onchain proof to check yet.
       </p>
 
       <h2 className="mt-10 text-xl font-medium text-zinc-100">What the proof shows</h2>
@@ -27,7 +27,7 @@ export default function ZkReceiptsDocsPage() {
 
       <h2 className="mt-10 text-xl font-medium text-zinc-100">What it does not show</h2>
       <ul className="mt-3 list-disc space-y-3 pl-5 text-sm text-zinc-400">
-        <li>That the receipts are genuine. Receipt signatures are still checked off-chain with the existing receipt verifier before a receipt is included.</li>
+        <li>That the receipts are genuine. Receipt signatures are still checked offchain with the existing receipt verifier before a receipt is included.</li>
         <li>Anything about the payments themselves, such as amounts, payers or timing.</li>
         <li>That a batch is complete, or that its receipts are all different.</li>
       </ul>

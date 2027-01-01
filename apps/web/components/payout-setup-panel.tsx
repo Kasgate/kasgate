@@ -391,8 +391,8 @@ export function PayoutSetupPanel({
           <div className="space-y-3">
             <p className="text-xs text-zinc-400">
               {merchant.kaspa_address
-                ? `To change your linked Kaspa payout address on ${NETWORK_LABEL}, enter the new address (${ADDRESS_PREFIX}...) and sign a one-time ownership message.`
-                : `Link your Kaspa payout address on ${NETWORK_LABEL} (${ADDRESS_PREFIX}...) by signing a one-time ownership message. Nothing is spent.`}
+                ? `To change your linked Kaspa payout address on ${NETWORK_LABEL}, enter the new address (${ADDRESS_PREFIX}...) and sign a one time ownership message.`
+                : `Link your Kaspa payout address on ${NETWORK_LABEL} (${ADDRESS_PREFIX}...) by signing a one time ownership message. Nothing is spent.`}
             </p>
             <WalletProofPanel
               purpose="payout_link"
@@ -417,7 +417,7 @@ export function PayoutSetupPanel({
             >
               <div className="flex items-center gap-2">
                 <Smartphone className="h-4 w-4 flex-none text-kas-400" aria-hidden />
-                <span className="text-sm font-medium text-zinc-100">Need a Kaspa wallet? 60-second setup guide</span>
+                <span className="text-sm font-medium text-zinc-100">Need a Kaspa wallet? 60 second setup guide</span>
               </div>
               <ChevronDown
                 className={`h-4 w-4 flex-none text-zinc-400 transition-transform ${walletHelperOpen ? "rotate-180" : ""}`}

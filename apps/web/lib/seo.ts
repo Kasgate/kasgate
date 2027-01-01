@@ -181,8 +181,8 @@ function mainnetLlms(): string {
   return [
     "# KasGate",
     "",
-    "> KasGate is LIVE on kaspa:mainnet. KasGate offers two non-custodial payment products on Kaspa:",
-    "> KasGate Pay (merchant checkout) and GateKeeper (HTTP 402 Payment Required pay-per-call APIs).",
+    "> KasGate is LIVE on kaspa:mainnet. KasGate offers two non custodial payment products on Kaspa:",
+    "> KasGate Pay (merchant checkout) and GateKeeper (HTTP 402 Payment Required pay per call APIs).",
     "",
     `- Website: ${site}`,
     `- Gateway: ${MAINNET_GATEWAY_URL}`,
@@ -208,8 +208,8 @@ function mainnetLlms(): string {
     "",
     "## KasGate Pay",
     "",
-    "Non-custodial checkout for merchants, added with one line of HTML: the auto.js script",
-    `(${site}/pay/v1/auto.js). KasGate never holds merchant or buyer funds; payments settle on-chain to the`,
+    "Non custodial checkout for merchants, added with one line of HTML: the auto.js script",
+    `(${site}/pay/v1/auto.js). KasGate never holds merchant or buyer funds; payments settle onchain to the`,
     "merchant, and every checkout can issue a signed kasgate-receipt-v1.",
     "",
     "Five live settlement rails:",
@@ -220,7 +220,7 @@ function mainnetLlms(): string {
     "- USDT on BNB: the merchant receives USDT on BNB.",
     "- USDT on Solana: the merchant receives USDT on Solana.",
     "",
-    "The stablecoin rails (USDC on Base, USDT on Base, USDT on BNB, USDT on Solana) have a 0% on-chain protocol fee.",
+    "The stablecoin rails (USDC on Base, USDT on Base, USDT on BNB, USDT on Solana) have a 0% onchain protocol fee.",
     "Their locked quotes include conversion, network, and swap liquidity partner costs, and the exact KAS sent",
     "and stablecoin received are shown before the buyer confirms.",
     "",
@@ -251,7 +251,7 @@ function mainnetLlms(): string {
     "",
     "## GateKeeper: HTTP 402 Payment Required",
     "",
-    "Pay-per-call APIs on Kaspa. A request without payment gets HTTP 402 Payment Required with a payment challenge;",
+    "Pay per call APIs on Kaspa. A request without payment gets HTTP 402 Payment Required with a payment challenge;",
     "the caller pays in KAS and retries with the payment. Protocol fee 1.0%: platform fee = max(ceil(1% of the price), 0.2 KAS), rounded up to a whole sompi. The 0.2 KAS minimum exists because it is the practical minimum size of a separate fee output on L1.",
     "Worked example: a 0.6 KAS call sends 0.4 KAS to the owner and 0.2 KAS as the fee. Kaspa network fees are passed on at cost.",
     `Fee details: ${site}/legal/fees#gatekeeper`,
@@ -368,9 +368,9 @@ function mainnetLlms(): string {
     `- ${site}/dashboard: Merchant dashboard with a guided three step setup checklist`,
     `- ${site}/merchants: Merchants Accepting KasGate, an opt in showcase of stores that accept KasGate`,
     `- ${site}/sell: no code seller listing wizard, turn a public API into a paid pay per call link`,
-    `- ${site}/directory/manifest.json: machine-readable directory manifest`,
+    `- ${site}/directory/manifest.json: machine readable directory manifest`,
     `- ${site}/openapi.json: OpenAPI 3.1 specification`,
-    `- GET ${MAINNET_GATEWAY_URL}/v1/public/feed: public read-only feed of settled KasGate Pay payments`,
+    `- GET ${MAINNET_GATEWAY_URL}/v1/public/feed: public read only feed of settled KasGate Pay payments`,
     `- ${site}/legal: terms, privacy, fees, risk and acceptable use policies`,
     `- ${site}/contact: contact`,
     "",
@@ -409,7 +409,7 @@ function testnetLlms(): string {
     "",
     "## Products on the sandbox",
     "",
-    "- KasGate Pay: one-line auto.js non-custodial checkout demo (Direct KAS and stablecoin settlement demos).",
+    "- KasGate Pay: one line auto.js non custodial checkout demo (Direct KAS and stablecoin settlement demos).",
     "- How the money moves (non custodial): for Direct KAS, the buyer sends KAS straight to the merchant's own kaspatest: address, with the small KasGate protocol fee on orders from 26.67 KAS. For stablecoin rails, the buyer sends KAS straight to the instant swap partner's one time kaspatest: deposit address for that locked quote, and the instant swap partner delivers the locked USDC or USDT directly to the merchant's destination wallet on their chosen chain (simulated on this testnet sandbox). KasGate never takes a deposit or holds merchant or buyer funds.",
     "- Supported wallets: KasWare, Kastle, KaspaCom, plus universal kaspa: QR and direct copy for Kaspium, Tangem, Ledger, OneKey, and Kaspa NG (atomic two output stablecoin checkouts never render a single output QR code).",
     "- Direct kUSDT on Kaspa L1 (kusdt:kaspa): Testnet 10 experimental. Direct KCC-20 covenant settlement with 6 decimals and no cross chain swap, paid with kUSDT Wallet or a transaction ID, with no QR code. Gated on Mainnet until an independent audit and liquidity.",
@@ -513,7 +513,7 @@ function testnetLlms(): string {
     `- ${site}/dashboard: Merchant dashboard with a guided three step setup checklist`,
     `- ${site}/merchants: Merchants Accepting KasGate, an opt in showcase of stores that accept KasGate`,
     `- ${site}/sell: no code seller listing wizard, turn a public API into a paid pay per call link`,
-    `- ${site}/directory/manifest.json: machine-readable directory manifest`,
+    `- ${site}/directory/manifest.json: machine readable directory manifest`,
     `- ${site}/openapi.json: OpenAPI 3.1 specification`,
     "",
   ].join("\n");
@@ -534,7 +534,7 @@ const ORGANIZATION_ID = `${MAINNET_SITE_URL}/#organization`;
 
 /** Brand entity description shared by the homepage Organization and WebSite structured data. */
 export const BRAND_DESCRIPTION =
-  "The Payment Layer for Humans and AI. Non custodial Kaspa payments for merchants, HTTP 402 APIs, and autonomous AI agents.";
+  "The Payment Layer for Humans and Agents. Non custodial Kaspa payments for merchants, HTTP 402 APIs, and autonomous agents.";
 
 /** Official KasGate profiles that identify the same brand entity. */
 export const BRAND_SAME_AS: readonly string[] = [
@@ -589,14 +589,14 @@ export function softwareApplicationJsonLd(product: "pay" | "gatekeeper", isTestn
       ...common,
       name: "KasGate Pay",
       url: absoluteUrl("/pay", isTestnet),
-      description: `Non-custodial $KAS merchant checkout on ${network}, added with one line of auto.js, with Direct KAS and USDC/USDT stablecoin settlement.`,
+      description: `Non custodial $KAS merchant checkout on ${network}, added with one line of auto.js, with Direct KAS and USDC/USDT stablecoin settlement.`,
     };
   }
   return {
     ...common,
     name: "KasGate GateKeeper",
     url: absoluteUrl("/gatekeeper", isTestnet),
-    description: `HTTP 402 Payment Required pay-per-call APIs on ${network}, settled in KAS.`,
+    description: `HTTP 402 Payment Required pay per call APIs on ${network}, settled in KAS.`,
   };
 }
 
@@ -609,7 +609,7 @@ const FOUNDER_ID = `${MAINNET_SITE_URL}/about#kyle-fry`;
 export const ABOUT_SEO = {
   title: "About KasGate",
   description:
-    "KasGate is non custodial payment infrastructure built on Kaspa so online stores, local merchants, APIs, and autonomous AI agents can accept instant payments without giving up custody of their funds.",
+    "KasGate is non custodial payment infrastructure built on Kaspa so online stores, local merchants, APIs, and autonomous agents can accept instant payments without giving up custody of their funds.",
 } as const;
 
 /** Person structured data for Kyle Fry, founder of KasGate. */

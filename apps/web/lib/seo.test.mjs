@@ -43,7 +43,7 @@ test("llms.txt mainnet: states KasGate is live and covers KasGate Pay and GateKe
     "USDC on Base",
     "USDT on BNB",
     "USDT on Solana",
-    "0% on-chain protocol fee",
+    "0% onchain protocol fee",
     "locked quotes include conversion, network, and swap liquidity partner costs",
     "HTTP 402 Payment Required",
     "1.0%",
@@ -311,7 +311,7 @@ const BRAND_SAME_AS_EXPECTED = [
   "https://www.npmjs.com/package/@kasgate/mcp-server",
 ];
 const BRAND_DESCRIPTION_EXPECTED =
-  "The Payment Layer for Humans and AI. Non custodial Kaspa payments for merchants, HTTP 402 APIs, and autonomous AI agents.";
+  "The Payment Layer for Humans and Agents. Non custodial Kaspa payments for merchants, HTTP 402 APIs, and autonomous agents.";
 
 test("JSON-LD: Organization and WebSite carry brand entity fields and sameAs links on both networks", () => {
   for (const [isTestnet, site] of [[false, "https://kasgate.app"], [true, "https://testnet.kasgate.app"]]) {
@@ -852,11 +852,11 @@ test("/pay demo card: no Product or Offer microdata, price and name hooks kept f
 // ---- /about ------------------------------------------------------------------------------------------------------
 
 const ABOUT_COPY = [
-  "The Payment Layer for Humans and AI",
-  "KasGate is non custodial payment infrastructure built on Kaspa so online stores, local merchants, APIs, and autonomous AI agents can accept instant payments without giving up custody of their funds.",
+  "The Payment Layer for Humans and Agents",
+  "KasGate is non custodial payment infrastructure built on Kaspa so online stores, local merchants, APIs, and autonomous agents can accept instant payments without giving up custody of their funds.",
   "Why We Built KasGate",
   "Traditional payment rails charge steep fees, hold payouts, and expose merchants to chargebacks, while most crypto payment tools still ask store owners to trust a custodial middleman. KasGate was built to fix both. Direct KAS payments go straight from buyer to merchant wallet on Kaspa mainnet in seconds, and merchants who prefer USD stability can auto settle into USDC or USDT without KasGate ever holding their funds.",
-  "On the developer side, GateKeeper brings native HTTP 402 pay per call monetization and MCP tooling to Kaspa, letting APIs and AI agents pay for resources programmatically with zero subscriptions or accounts.",
+  "On the developer side, GateKeeper brings native HTTP 402 pay per call monetization and MCP tooling to Kaspa, letting APIs and agents pay for resources programmatically with zero subscriptions or accounts.",
   "About the Founder",
   "Kyle has spent over a decade in crypto and has been an active Kaspa miner, builder, and community member since 2023. Before building KasGate, his background spanned retail and hospitality operations, customer relations, and education, giving him firsthand experience with what everyday merchants actually need at checkout: fast settlement, simple setup, and zero friction.",
 ];
@@ -936,7 +936,7 @@ test("/about: founder portrait exists in public and is non empty", () => {
 test("/about: approved copy verbatim, connect links, no microdata, dash free, no Beta or V2", () => {
   const page = readFileSync(join(root, "app/about/page.tsx"), "utf8");
   for (const copy of ABOUT_COPY) assert.ok(page.includes(copy), "missing approved copy: " + copy.slice(0, 60));
-  assert.match(page, /<h1[^>]*>The Payment Layer for Humans and AI<\/h1>/);
+  assert.match(page, /<h1[^>]*>The Payment Layer for Humans and Agents<\/h1>/);
   assert.ok(page.includes("<span className=\"font-semibold text-zinc-50\">Kyle Fry</span>, Founder of KasGate"));
   for (const href of ["https://x.com/KasGateHQ", "https://x.com/KyleKasGate", "https://github.com/Kasgate/kasgate", "mailto:support@kasgate.app"]) {
     assert.ok(page.includes('"' + href + '"'), "connect link missing " + href);

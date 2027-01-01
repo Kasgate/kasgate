@@ -416,21 +416,21 @@ export function DashboardClient({ sellKasEnabled = false }: { sellKasEnabled?: b
                       <p className="mt-1 font-mono text-2xl font-semibold text-zinc-100" data-testid="summary-confirmed-count">
                         {salesSummary.confirmedPayments}
                       </p>
-                      <p className="mt-1 text-[11px] text-zinc-500">All-time confirmed Pay orders plus API calls in the analytics date range</p>
+                      <p className="mt-1 text-[11px] text-zinc-500">All time confirmed Pay orders plus API calls in the analytics date range</p>
                     </div>
                     <div className="card min-w-0 p-4">
                       <p className="text-xs text-zinc-500">Sales volume (USD)</p>
                       <p className="mt-1 font-mono text-2xl font-semibold text-zinc-100" data-testid="summary-usd-total">
                         {salesSummary.totalUsdFormatted}
                       </p>
-                      <p className="mt-1 text-[11px] text-zinc-500">All-time confirmed Pay orders plus API revenue in the analytics date range</p>
+                      <p className="mt-1 text-[11px] text-zinc-500">All time confirmed Pay orders plus API revenue in the analytics date range</p>
                     </div>
                     <div className="card min-w-0 p-4">
                       <p className="text-xs text-zinc-500">Net received (KAS)</p>
                       <p className="mt-1 font-mono text-2xl font-semibold text-kas-300" data-testid="summary-kas-total">
                         {salesSummary.totalKasFormatted}
                       </p>
-                      <p className="mt-1 text-[11px] text-zinc-500">All-time confirmed Pay orders plus API share in the analytics date range</p>
+                      <p className="mt-1 text-[11px] text-zinc-500">All time confirmed Pay orders plus API share in the analytics date range</p>
                     </div>
                   </section>
 

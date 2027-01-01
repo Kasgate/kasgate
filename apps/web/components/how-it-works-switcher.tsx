@@ -24,12 +24,12 @@ const ALL_TABS: readonly {
   },
   {
     id: "vault",
-    label: "Micro-Call Vault",
+    label: "Micro Call Vault",
     summary: "Optional for repeat calls of any size: the buyer prepays a small balance (the vault) once.",
     steps: [
-      { title: "1. Vault Funded Once", body: "Prepaid L1 balance for micro-calls", icon: Wallet },
-      { title: "2. Off-Chain Metering", body: "Instant signed receipts per API call", icon: Receipt },
-      { title: "3. Batched L1 Settlement", body: "Batched on-chain payout; unused funds refundable", icon: Database },
+      { title: "1. Vault Funded Once", body: "Prepaid L1 balance for micro calls", icon: Wallet },
+      { title: "2. Offchain Metering", body: "Instant signed receipts per API call", icon: Receipt },
+      { title: "3. Batched L1 Settlement", body: "Batched onchain payout; unused funds refundable", icon: Database },
     ],
   },
 ];
@@ -114,7 +114,7 @@ export function HowItWorksSwitcher() {
           ))}
         </ol>
         <p className="mx-auto mt-8 max-w-3xl text-center text-xs text-zinc-500" data-how-glossary="">
-          Plain English: L1 is the Kaspa network itself{IS_TESTNET ? " · a vault is a small prepaid balance for tiny calls" : ""} · HTTP 402 is the web&apos;s built-in &quot;payment
+          Plain English: L1 is the Kaspa network itself{IS_TESTNET ? " · a vault is a small prepaid balance for tiny calls" : ""} · HTTP 402 is the web&apos;s built in &quot;payment
           required&quot; reply.
         </p>
       </div>

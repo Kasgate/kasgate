@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { AlertTriangle, CheckCircle2, ChevronDown, Clock, ExternalLink, RefreshCw, ShieldCheck, Wallet } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { IS_TESTNET, KASPA_NETWORK, TESTNET_FAUCET_URL } from "@/lib/config";
@@ -183,7 +184,7 @@ export function PayLinkCheckout({ slug, buyKasEnabled = false }: { slug: string;
     fetch("/api/pay/links/public/" + encodeURIComponent(slug), { cache: "no-store" })
       .then(async (res) => {
         if (cancelled) return;
-        if (res.status === 404) {
+        if (res.status === 404 || res.status === 204) {
           setNotFound(true);
           return;
         }
@@ -628,7 +629,7 @@ export function PayLinkCheckout({ slug, buyKasEnabled = false }: { slug: string;
         </div>
         <span className="inline-flex items-center gap-1.5 rounded-full border border-zinc-800 bg-zinc-900/80 px-2.5 py-1 text-xs text-zinc-400">
           <ShieldCheck className="h-3.5 w-3.5 text-teal-400" aria-hidden />
-          {IS_TESTNET ? "Testnet-10 Sandbox" : "Non-custodial checkout"}
+          {IS_TESTNET ? "Testnet-10 Sandbox" : "Non custodial checkout"}
         </span>
       </div>
 
@@ -639,7 +640,12 @@ export function PayLinkCheckout({ slug, buyKasEnabled = false }: { slug: string;
       ) : notFound ? (
         <div className="card space-y-2 p-6 text-center" data-testid="pay-link-not-found">
           <h1 className="text-xl font-semibold text-zinc-100">Payment link not found</h1>
-          <p className="text-sm text-zinc-400">Double-check the URL with the merchant who sent it to you.</p>
+          <p className="text-sm text-zinc-400">Double check the URL with the merchant who sent it to you.</p>
+          {slug === "demo" ? (
+            <Link href="/pay" className="text-sm text-kas-400 underline">
+              Go to KasGate Pay
+            </Link>
+          ) : null}
         </div>
       ) : linkError || !link ? (
         <div className="card space-y-3 p-6">
@@ -652,7 +658,7 @@ export function PayLinkCheckout({ slug, buyKasEnabled = false }: { slug: string;
               <CheckCircle2 className="mx-auto h-10 w-10 text-emerald-400" aria-hidden />
               <h1 className="text-xl font-semibold text-zinc-100">This payment link is already paid</h1>
               <p className="text-sm text-zinc-400">
-                {link.merchant_display_name} created this as a single-use link and it has been completed.
+                {link.merchant_display_name} created this as a single use link and it has been completed.
               </p>
             </>
           ) : link.status === "expired" ? (
@@ -681,7 +687,7 @@ export function PayLinkCheckout({ slug, buyKasEnabled = false }: { slug: string;
                 {link.merchant_display_name}
               </p>
               <span className="rounded-full border border-zinc-800 bg-zinc-900 px-2.5 py-0.5 text-[11px] text-zinc-400">
-                {link.reusable ? "Reusable link" : "Single-use link"}
+                {link.reusable ? "Reusable link" : "Single use link"}
               </span>
             </div>
             <h1 className="text-xl font-semibold text-zinc-100" data-testid="pay-link-title">
@@ -695,7 +701,7 @@ export function PayLinkCheckout({ slug, buyKasEnabled = false }: { slug: string;
               <Clock className="mx-auto h-10 w-10 text-amber-400" aria-hidden />
               <h2 className="text-xl font-semibold text-zinc-100">Another checkout is already in progress for this link</h2>
               <p className="text-sm text-zinc-400">
-                This is a single-use link, and another checkout for it is still open. If that checkout is yours, return to
+                This is a single use link, and another checkout for it is still open. If that checkout is yours, return to
                 the tab or device where you started it. Otherwise, wait for it to finish or expire, then check again. If you
                 already sent a payment, it will still be matched to the checkout it was sent for.
               </p>
@@ -884,7 +890,7 @@ export function PayLinkCheckout({ slug, buyKasEnabled = false }: { slug: string;
                   </div>
                   {isStablecoinCheckout && !link.reusable ? (
                     <p className="text-xs text-amber-100/90" data-testid="single-use-quote-expired-note">
-                      This single-use link&apos;s quote has expired and cannot be restarted here. Ask{" "}
+                      This single use link&apos;s quote has expired and cannot be restarted here. Ask{" "}
                       {link.merchant_display_name} for a new payment link. If you already sent a payment, wait: it is
                       still checked automatically and will show here once detected.
                     </p>
@@ -1395,7 +1401,7 @@ export function PayLinkCheckout({ slug, buyKasEnabled = false }: { slug: string;
                   data-testid="refresh-not-supported"
                 >
                   <p>
-                    This stablecoin quote cannot be extended in place, and this single-use link cannot start a new quote
+                    This stablecoin quote cannot be extended in place, and this single use link cannot start a new quote
                     here. Ask {link.merchant_display_name} for a new payment link. If you already sent a payment, wait: it
                     is still checked automatically.
                   </p>

@@ -3620,7 +3620,7 @@ paths:
           content:
             application/json:
               schema:
-                type: object
+                $ref: '#/components/schemas/ApiError'
         '503':
           description: service_unavailable
           content:
@@ -4767,8 +4767,7 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                additionalProperties: true
+                $ref: '#/components/schemas/ApiError'
         '422':
           description: invalid_query
           content:
@@ -4788,15 +4787,13 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                additionalProperties: true
+                $ref: '#/components/schemas/ApiError'
         '503':
           description: rate limit store unavailable, or endpoint circuit broken
           content:
             application/json:
               schema:
-                type: object
-                additionalProperties: true
+                $ref: '#/components/schemas/ApiError'
         '504':
           description: upstream_timeout
           content:
@@ -5421,12 +5418,7 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  detail:
-                    type: string
-                required:
-                - detail
+                $ref: '#/components/schemas/ApiError'
   /v1/invoice-swaps/config:
     get:
       tags:
@@ -6275,15 +6267,30 @@ components:
   schemas:
     ApiError:
       type: object
-      description: 'Generic error body: a machine-readable code and a human message.'
+      description: 'Generic error body: a machine-readable code and a human message. If the error has no code, the body contains
+        only a detail message.'
       properties:
         error:
           type: string
         message:
           type: string
-      required:
-      - error
+        detail:
+          type: string
+          description: Error description returned by the framework or a middleware.
       additionalProperties: true
+      if:
+        required:
+        - error
+      then:
+        required:
+        - error
+      else:
+        required:
+        - detail
+        properties:
+          detail:
+            type: string
+        maxProperties: 1
     BuyerCreditStatus:
       properties:
         merchant_id:
@@ -6638,10 +6645,25 @@ components:
         price_sompi:
           type: integer
           description: only for the channel's own buyer_pubkey
-      required:
-      - error
-      - message
+        detail:
+          type: string
+          description: Error description returned by the framework or a middleware.
       additionalProperties: false
+      description: Error response. If the error has no code, the body contains only a detail message.
+      if:
+        required:
+        - error
+      then:
+        required:
+        - error
+        - message
+      else:
+        required:
+        - detail
+        properties:
+          detail:
+            type: string
+        maxProperties: 1
     ChannelLatestRead:
       properties:
         channel:
@@ -11006,10 +11028,10 @@ components:
       - type
     X402ErrorBody:
       additionalProperties: false
-      description: Error body. On a 402 it also lists every way to pay in accepts[] (the same terms as the PAYMENT-REQUIRED
-        header, then the k402 kaspa-utxo offer, the kaspa-exact-v2 'exact' entry, and the prepaid / channel offers); k402
-        is set when a k402 offer is present. A rejected channel voucher is error=channel_payment_rejected with a reason and
-        the channel offer.
+      description: Error body. On a 402 it also lists every way to pay in accepts[] (the same terms as the PAYMENT-REQUIRED header,
+        then the k402 kaspa-utxo offer, the kaspa-exact-v2 'exact' entry, and the prepaid / channel offers); k402 is set when a
+        k402 offer is present. A rejected channel voucher is error=channel_payment_rejected with a reason and the channel offer.
+        If the error has no code, the body contains only a detail message.
       properties:
         error:
           enum:
@@ -11098,10 +11120,24 @@ components:
         reason:
           type: string
           description: 'Only with error=channel_payment_rejected: the machine-readable rejection reason.'
-      required:
-      - error
-      - message
+        detail:
+          type: string
+          description: Error description returned by the framework or a middleware.
       type: object
+      if:
+        required:
+        - error
+      then:
+        required:
+        - error
+        - message
+      else:
+        required:
+        - detail
+        properties:
+          detail:
+            type: string
+        maxProperties: 1
     ZkReceiptBatchProof:
       type: object
       description: 'OFFLINE research artifact (research/zk-receipts, Phase 4A PR 8, Kaspa Testnet-10 trial). NOT served by
@@ -12114,7 +12150,8 @@ components:
       additionalProperties: false
     InvoiceSwapErrorBody:
       type: object
-      description: Machine readable error returned by invoice swap endpoints.
+      description: Machine readable error returned by invoice swap endpoints. If the error has no code, the body contains only a
+        detail message.
       properties:
         error:
           type: string
@@ -12123,11 +12160,34 @@ components:
           type: string
           description: Human readable error message. For amount_out_of_range, includes the active amount limits.
         detail:
-          $ref: '#/components/schemas/InvoiceSwapAmountLimitDetail'
-      required:
-      - error
-      - message
+          type:
+          - string
+          - object
+          description: Error description, or structured details about the original error.
       additionalProperties: false
+      if:
+        required:
+        - error
+      then:
+        required:
+        - error
+        - message
+      allOf:
+      - if:
+          required:
+          - detail
+          - error
+        then:
+          properties:
+            detail:
+              $ref: '#/components/schemas/InvoiceSwapAmountLimitDetail'
+      else:
+        required:
+        - detail
+        properties:
+          detail:
+            type: string
+        maxProperties: 1
     InvoiceSwapAmountLimitDetail:
       type: object
       description: Active amount limits returned with amount_out_of_range errors. Default maximum invoice payment is 250 USD.

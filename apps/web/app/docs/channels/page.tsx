@@ -8,7 +8,7 @@ import { pageMetadata } from "@/lib/seo";
 
 export const metadata: Metadata = pageMetadata({ title: IS_TESTNET ? "Payment channels (Testnet)" : "Payment channels (Testnet 10)",
   description: IS_TESTNET
-    ? "Payment channels are available on Kaspa testnet-10 only. Pay for many calls with a single on-chain deposit."
+    ? "Payment channels are available on Kaspa testnet-10 only. Pay for many calls with a single onchain deposit."
     : "Payment channels are live on Kaspa Testnet 10. Mainnet payment channels remain gated. Pay for many calls with a single on chain deposit.", path: "/docs/channels" });
 
 const CLOSE_COMMAND = "KASGATE_MERCHANT_KEY_FILE=/path/to/merchant.key KASGATE_API_KEY=kg_... kasgate-channel close --channel-id <id> --network testnet-10";
@@ -26,7 +26,7 @@ export default function ChannelsDocsPage() {
       </div>
       <p className="mt-4 text-zinc-400">
         {IS_TESTNET ? "Payment channels are available on Kaspa testnet-10 only. Payments use free testnet KAS, not real money." : "Payment channels are live on Kaspa Testnet 10, and Mainnet payment channels remain gated."} A payment channel lets a buyer pay for many calls with a single
-        on-chain deposit. Each call is then paid off-chain with a signed voucher, so calls are fast and cost no network fee per call.
+        onchain deposit. Each call is then paid offchain with a signed voucher, so calls are fast and cost no network fee per call.
       </p>
 
       {!IS_TESTNET ? (

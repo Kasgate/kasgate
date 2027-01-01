@@ -8,7 +8,7 @@ export const LEGAL_UPDATED = "December 17, 2026";
 export const LEGAL_PAGES = [
   { href: "/legal/terms", label: "Terms of Service" },
   { href: "/legal/privacy", label: "Privacy Policy" },
-  { href: "/legal/risk", label: "Risk & Non-Custodial Disclaimer" },
+  { href: "/legal/risk", label: "Risk & Non Custodial Disclaimer" },
   { href: "/legal/fees", label: "Fee Disclosure" },
   { href: "/legal/acceptable-use", label: "Acceptable Use Policy" },
   { href: "/contact", label: "Contact" },

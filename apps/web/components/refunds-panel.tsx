@@ -62,7 +62,7 @@ function needsSignedTransaction(attempt: PrepaidRefundPayoutRead): boolean {
 const ATTEMPT_METHOD_LABEL: Record<PrepaidRefundPayoutRead["method"], string> = {
   tx_id: "txid",
   transaction: "signed transaction",
-  scan: "found on-chain (scan)",
+  scan: "found onchain (scan)",
 };
 
 /** The cooldown of a cancelled refund the merchant had claimed: the amount stays held until `hold_until`. */
@@ -190,8 +190,8 @@ function RefundRow({ refund, merchant, now, onUpdated, onUnauthorized }: { refun
       setNotice(
         next.status === "paid"
           ? next.late_paid_from
-            ? `Late payout recorded: the refund was ${next.late_paid_from}, the payout is confirmed on-chain.`
-            : "Payout seen on-chain. Refund paid."
+            ? `Late payout recorded: the refund was ${next.late_paid_from}, the payout is confirmed onchain.`
+            : "Payout seen onchain. Refund paid."
           : "Payout sent and recorded. Waiting for the network to show it.",
       );
       onUpdated(next);
@@ -231,7 +231,7 @@ function RefundRow({ refund, merchant, now, onUpdated, onUnauthorized }: { refun
     setNotice(null);
     let claimRefused = false;
     if (!merchant.kaspa_address) {
-      setError("Link a Kaspa payout address in Payout Setup before sending on-chain KAS refunds.");
+      setError("Link a Kaspa payout address in Payout Setup before sending onchain KAS refunds.");
       setBusy(null);
       return;
     }
@@ -349,7 +349,7 @@ function RefundRow({ refund, merchant, now, onUpdated, onUnauthorized }: { refun
                 ? claimShort
                   ? `Claim: ${minutesLeft(claimEnds, now)} min left (until ${clockTime(claimEnds)} UTC). Too little to broadcast safely: paying renews the claim first, if renewals aren't used up (they stop 1 hour after the first claim).`
                   : `Claim: ${minutesLeft(claimEnds, now)} min left (until ${clockTime(claimEnds)} UTC). The buyer can't cancel meanwhile.`
-                : `Claim lapsed at ${clockTime(claimEnds)} UTC: the buyer may cancel. Paying re-claims it first.`}
+                : `Claim lapsed at ${clockTime(claimEnds)} UTC: the buyer may cancel. Paying claims it again first.`}
             </p>
           ) : null}
           {holdEnds !== null ? (
@@ -398,7 +398,7 @@ function RefundRow({ refund, merchant, now, onUpdated, onUnauthorized }: { refun
             {refund.status === "payout_submitted" && refund.tx_id ? (
               <button type="button" className="btn-secondary px-3 py-1.5 text-xs" onClick={() => void submit({ tx_id: refund.tx_id ?? "" }, "submit")} disabled={busy !== null}>
                 {busy === "submit" ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden /> : <RefreshCw className="h-3.5 w-3.5" aria-hidden />}
-                Re-check payout
+                Recheck payout
               </button>
             ) : null}
             {open || lateEligible ? (
@@ -432,7 +432,7 @@ function RefundRow({ refund, merchant, now, onUpdated, onUnauthorized }: { refun
             <div className="space-y-2">
               {hasPending ? (
                 <p className="text-xs text-sky-300" data-pending-note>
-                  {pending.length === 1 ? "A payout attempt is" : `${pending.length} payout attempts are`} still being checked on-chain. Paying again and rejecting are
+                  {pending.length === 1 ? "A payout attempt is" : `${pending.length} payout attempts are`} still being checked onchain. Paying again and rejecting are
                   disabled until {pending.length === 1 ? "it resolves" : "they resolve"}; the buyer can&apos;t cancel meanwhile.
                 </p>
               ) : null}
@@ -598,7 +598,7 @@ export function RefundsPanel({ merchant, reloadKey, onMerchantChange, onUnauthor
           </h2>
           <p className="max-w-3xl text-xs text-zinc-500">
             Buyers can ask for unused prepaid credit back. You pay it from your own wallet (KasWare signs; KasGate never holds keys or coins), and no platform fee
-            applies. The buyer&apos;s balance is debited only once the payout is seen on-chain.
+            applies. The buyer&apos;s balance is debited only once the payout is seen onchain.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -664,7 +664,7 @@ export function RefundsPanel({ merchant, reloadKey, onMerchantChange, onUnauthor
                       <div className="mt-1 text-[11px] text-zinc-400" data-ledger-credit>
                         {entry.slug ? <span className="font-mono">{entry.slug}</span> : null}
                         {entry.credit_reason ? ` · ${CREDIT_REASON_LABEL[entry.credit_reason]}` : null}
-                        <div className="text-zinc-500">Call-only: never refunded on-chain.</div>
+                        <div className="text-zinc-500">Call only: never refunded onchain.</div>
                         {BigInt(entry.shortfall_sompi) > 0n ? (
                           <div className="text-amber-300/90">Not credited (balance cap): {formatKas(BigInt(entry.shortfall_sompi))} KAS</div>
                         ) : null}
@@ -710,7 +710,7 @@ export function RefundsPanel({ merchant, reloadKey, onMerchantChange, onUnauthor
         )}
         {!loading && rowsShown === 0 ? (
           <div className="td py-8 text-center text-zinc-500">
-            {tab === "ledger" ? "No refund payouts, expiries or failed-call credits yet." : tab === "open" ? "No open refund requests." : "No refunds in this view."}
+            {tab === "ledger" ? "No refund payouts, expiries or failed call credits yet." : tab === "open" ? "No open refund requests." : "No refunds in this view."}
           </div>
         ) : null}
         {loading ? (

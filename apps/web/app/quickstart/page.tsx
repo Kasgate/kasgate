@@ -133,9 +133,9 @@ export default function QuickstartPage() {
       </span>
       <h1 className="mt-4 text-3xl font-bold tracking-tight text-zinc-50">Live in 5 minutes</h1>
       <p className="mt-4 text-zinc-400">
-        Two tracks: put a paywall in front of your API and get paid in KAS per call, or call a paid API from Python or an MCP client and pay on-chain. Everything here
-        {IS_TESTNET ? "runs on Kaspa testnet-10 with free test coins that have no value" : "runs on Kaspa mainnet with real KAS"}. KasGate is live on Mainnet and is non-custodial: it never holds funds or private keys. It has
-        been internally red-teamed and has not yet had an independent security audit; an independent third-party security audit is planned. Start with small amounts on
+        Two tracks: put a paywall in front of your API and get paid in KAS per call, or call a paid API from Python or an MCP client and pay onchain. Everything here
+        {IS_TESTNET ? "runs on Kaspa testnet-10 with free test coins that have no value" : "runs on Kaspa mainnet with real KAS"}. KasGate is live on Mainnet and is non custodial: it never holds funds or private keys. It has
+        been internally reviewed by security testers and has not yet had an independent security audit; an independent third party security audit is planned. Start with small amounts on
         mainnet.
       </p>
       <p className="mt-3 text-sm text-zinc-400">
@@ -167,7 +167,7 @@ export default function QuickstartPage() {
           Sell your API
         </a>
         <a href="#buyers" className="btn-secondary px-5 py-2.5">
-          Pay as an AI agent or developer
+          Pay as an agent or developer
         </a>
         <a href="#any-language" className="btn-secondary px-5 py-2.5">
           Any language (HTTP 402)
@@ -195,19 +195,19 @@ export default function QuickstartPage() {
                 upstream header keeps your own API key out of buyers&apos; hands.
               </li>
               <li>
-                <strong className="text-zinc-200">Price per call</strong>: in KAS (or USD), at least 0.6 KAS for an on-chain payment. The fee is max(1.0%, 0.2 KAS) of the price
+                <strong className="text-zinc-200">Price per call</strong>: in KAS (or USD), at least 0.6 KAS for an onchain payment. The fee is max(1.0%, 0.2 KAS) of the price
                 and the rest is yours.
               </li>
               <li>
                 <strong className="text-zinc-200">Free trial calls per buyer</strong> (optional): let each buyer key try your API before paying, with a daily cap across all
                 buyers.
               </li>
-              <li>Name, category, description and a slug (auto-generated if empty). Leave it listed to appear in the public directory and machine-readable catalog.</li>
+              <li>Name, category, description and a slug (automatically generated if empty). Leave it listed to appear in the public directory and machine readable catalog.</li>
             </ul>
           </Step>
           <Step n={3} title="Copy your /p/<slug> URL">
             <p>
-              You get a proxy URL of the form <Code>{GATEWAY_PUBLIC_URL}/p/&lt;slug&gt;</Code>. Share it, or let AI agents find it through the{" "}
+              You get a proxy URL of the form <Code>{GATEWAY_PUBLIC_URL}/p/&lt;slug&gt;</Code>. Share it, or let agents find it through the{" "}
               <TextLink href="/directory">directory</TextLink>. Any path or query after the slug is forwarded to your upstream.
             </p>
           </Step>
@@ -223,7 +223,7 @@ export default function QuickstartPage() {
       </section>
 
       <section id="buyers" className="mt-16 scroll-mt-20">
-        <h2 className="text-2xl font-semibold text-zinc-50">Buyers and AI agents: pay for a call from Python or JavaScript</h2>
+        <h2 className="text-2xl font-semibold text-zinc-50">Buyers and agents: pay for a call from Python or JavaScript</h2>
         <p className="mt-2 text-sm text-zinc-400">
           Python 3.10 or newer, or Node.js 20 or newer. The SDK answers the 402, enforces your spend cap, signs one Kaspa transaction and retries.
         </p>
@@ -247,11 +247,11 @@ export default function QuickstartPage() {
             </p>
             <p>
               Fund fresh buyer or test wallets with at least 1 KAS, so the change left after a 0.60 KAS call stays above Kaspa&apos;s
-              0.30 KAS storage-mass floor. Funding with barely ~0.65 KAS can fail with <Code>DustChangeError</Code>.
+              0.30 KAS storage mass floor. Funding with barely ~0.65 KAS can fail with <Code>DustChangeError</Code>.
             </p>
           </Step>
           ) : (
-          <Step n={3} title="Get test KAS from the on-site faucet">
+          <Step n={3} title="Get test KAS from the on site faucet">
             <p>
               Paste your <Code>kaspatest:</Code> address below. One claim per address and per IP every 24 hours. If the faucet is empty, the official TN10 faucet and the Kaspa
               Discord <Code>#testnet</Code> channel are the fallback (see the <TextLink href="/beta">testnet guide</TextLink>).
@@ -281,7 +281,7 @@ export default function QuickstartPage() {
 
         <h3 className="mt-10 text-xl font-semibold text-zinc-100">Prefer an MCP client?</h3>
         <p className="mt-2 text-sm text-zinc-400">
-          <Code>kasgate-mcp</Code> is a stdio MCP server that lets an AI agent search the catalog, quote a price and pay under a session budget. Install it after the SDK, then add it to
+          <Code>kasgate-mcp</Code> is a stdio MCP server that lets an agent search the catalog, quote a price and pay under a session budget. Install it after the SDK, then add it to
           your MCP client config. Prefer the key file (mode 600) over putting the key in the config.
         </p>
         <div className="mt-4 space-y-4">

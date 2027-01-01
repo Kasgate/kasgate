@@ -1112,13 +1112,13 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10", opt
     swap_circuit_open: "Swap providers are temporarily paused. Try again shortly or pay with Direct KAS.",
     swap_provider_unavailable: "No swap provider is available right now. Try again shortly or pay with Direct KAS.",
     order_not_found: "No such KasGate Pay order for this merchant.",
-    order_not_pending: "Only a pending, non-sandbox Pay order can settle in stablecoins.",
+    order_not_pending: "Only a pending, non sandbox Pay order can settle in stablecoins.",
     settlement_exists: "This Pay order already has a stablecoin settlement.",
     settlement_not_found: "No such stablecoin settlement.",
     settlement_already_paid: "This settlement is already bound to another transaction.",
     settlement_closed: "This settlement is closed.",
     settlement_expired: "This settlement expired.",
-    quote_expired: "The fixed-rate quote expired before the payment arrived. Start a new checkout.",
+    quote_expired: "The fixed rate quote expired before the payment arrived. Start a new checkout.",
     txid_already_used: "This transaction id was already used for another payment.",
     order_already_settled: "This order was already settled another way.",
     payment_not_found: "That transaction was not found on " + NET_NAME + " yet. Check the txid, wait for it to confirm, and try again.",
@@ -1176,8 +1176,8 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10", opt
     if (!IS_MAINNET && a.indexOf("kaspa:") === 0) return { ok: false, error: "Mainnet addresses are not accepted: this checkout runs on Kaspa testnet-10 (kaspatest:\u2026)." };
     if (IS_MAINNET && a.indexOf("kaspatest:") === 0) return { ok: false, error: "Testnet addresses are not accepted: this checkout runs on Kaspa mainnet (kaspa:\u2026)." };
     if (!kasTestAddr(a)) return { ok: false, error: "Enter a valid " + KASPA_HRP + ": address (checksum verified)." };
-    if (typeof treasury === "string" && a === treasury.toLowerCase()) return { ok: false, error: "The refund address must be buyer-owned, never the KasGate treasury." };
-    if (typeof deposit === "string" && a === deposit.toLowerCase()) return { ok: false, error: "The refund address must be buyer-owned, never the swap deposit address." };
+    if (typeof treasury === "string" && a === treasury.toLowerCase()) return { ok: false, error: "The refund address must be buyer owned, never the KasGate treasury." };
+    if (typeof deposit === "string" && a === deposit.toLowerCase()) return { ok: false, error: "The refund address must be buyer owned, never the swap deposit address." };
     return { ok: true, value: a };
   }
   // Keccak-256 (original padding 0x01, as Ethereum uses; NOT NIST SHA3) for EIP-55, mirroring app/pay_addresses.py.
@@ -1302,7 +1302,7 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10", opt
       sending: [3, "progress", "Sending the merchant payout", "The stablecoin payout is on its way to the merchant."],
       finished: [5, "success", "Finished", "The merchant received the exact invoice amount. All three settlement hashes are recorded."],
       refunded: [-1, "warning", "Refunded to you", "The swap did not complete, so the provider returned the KAS to your refund address."],
-      expired: [-1, "warning", "Quote expired", "No valid payment arrived before the fixed-rate quote expired. Start a new checkout; do not pay this one."],
+      expired: [-1, "warning", "Quote expired", "No valid payment arrived before the fixed rate quote expired. Start a new checkout; do not pay this one."],
       failed: [-1, "danger", "Settlement failed", "The swap could not be completed. Any deposit the provider received is refunded to your refund address."]
     };
     var m = map[s];
@@ -1506,10 +1506,10 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10", opt
       var bps = sc.quote && typeof sc.quote.spreadBps === "number" ? sc.quote.spreadBps : null;
       scFees.set("order", "$" + price.amount, "The merchant receives exactly $" + price.amount + " " + STABLE_RAILS[sc.rail].asset + ".");
       scFees.set("kasgate_fee", f === BigInt(0) ? "0 KAS" : kasText(f),
-        f === BigInt(0) ? (sc.feeBps === 0 ? (IS_MAINNET ? "0% on-chain protocol fee (single-output swap)." : "0% (testnet-10 launch tier).") : "0% under 26.67 KAS.") : feePctText() + " from 26.67 KAS. Sent as its own output to KasGate.");
+        f === BigInt(0) ? (sc.feeBps === 0 ? (IS_MAINNET ? "0% onchain protocol fee (single output swap)." : "0% (testnet-10 launch tier).") : "0% under 26.67 KAS.") : feePctText() + " from 26.67 KAS. Sent as its own output to KasGate.");
       setNetworkFee(scFees);
       scFees.set("swap_spread", bps === null ? "Inside output 1" : "\u2248 " + kasText((x * BigInt(bps)) / BigInt(10000)),
-        (bps === null ? "Set by the live fixed-rate quote" : "\u2248 " + (bps / 100) + "% of the swap deposit") + ". The locked fixed-rate quote includes conversion, network and swap liquidity partner costs. The exact KAS sent and the exact stablecoin received are shown before you confirm.");
+        (bps === null ? "Set by the live fixed rate quote" : "\u2248 " + (bps / 100) + "% of the swap deposit") + ". The locked fixed rate quote includes conversion, network and swap liquidity partner costs. The exact KAS sent and the exact stablecoin received are shown before you confirm.");
       scFees.el.removeAttribute("hidden");
     }
     function legalUrl(path) { return config.legalBase + path; }
@@ -1852,7 +1852,7 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10", opt
         h("div", { className: "addr" }, [o2Addr, o2Copy])
       ]),
       h("div", { className: "row" }, [h("span", { className: "kw", text: "Total you send (one " + NET_TAG + "transaction)" }), totalAmt]),
-      h("div", { className: "row" }, [h("span", { className: "kw", text: "Fixed-rate quote valid for" }), scExpiry]),
+      h("div", { className: "row" }, [h("span", { className: "kw", text: "Fixed rate quote valid for" }), scExpiry]),
       scBuyerNote
     ]);
     var scTxInput = h("input", { id: "kgp-stable-txid", type: "text", autocomplete: "off", autocapitalize: "off", spellcheck: "false", maxlength: "64", placeholder: "64-character " + NET_TAG + "transaction id" });
@@ -1925,7 +1925,7 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10", opt
     var scRest = [
       h("div", { className: "card", "data-kasgate-stable-setup": "" }, [
         h("div", { className: "field" }, [
-          h("label", { for: "kgp-refund", text: "Your Kaspa refund address (buyer-owned)" }),
+          h("label", { for: "kgp-refund", text: "Your Kaspa refund address (buyer owned)" }),
           refundInput,
           h("div", { id: "kgp-refund-help", className: "help", text: REFUND_HELP }),
           refundMsg
@@ -2047,7 +2047,7 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10", opt
       stableWrap,
       itemizedCard,
       receiptCard,
-      h("div", { className: "foot" }, [kasgateLockup(), h("div", { text: IS_MAINNET ? "Kaspa mainnet: real KAS. Send the exact amount shown. Non-custodial: KAS settles on L1; stablecoin swaps pay the merchant directly." : "Kaspa testnet-10 only. Test KAS has no value; no real funds move. Non-custodial: KAS settles on L1; stablecoin swaps pay the merchant directly."  })])
+      h("div", { className: "foot" }, [kasgateLockup(), h("div", { text: IS_MAINNET ? "Kaspa mainnet: real KAS. Send the exact amount shown. Non custodial: KAS settles on L1; stablecoin swaps pay the merchant directly." : "Kaspa testnet-10 only. Test KAS has no value; no real funds move. Non custodial: KAS settles on L1; stablecoin swaps pay the merchant directly."  })])
     ]);
     var backdrop = h("div", { className: "backdrop", onclick: function (e) { if (e.target === backdrop) closeCheckout(); } }, [sheetEl]);
     root.appendChild(backdrop);
@@ -2182,7 +2182,7 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10", opt
       if (r.proof.key_id) rows.push(kvBlock("Signing key_id", r.proof.key_id));
       for (var j = 0; j < rows.length; j++) itemizedBody.appendChild(rows[j]);
       itemizedNote.textContent = signed
-        ? "Signed by the KasGate gateway. Verify the signature server-side before fulfilling."
+        ? "Signed by the KasGate gateway. Verify the signature server side before fulfilling."
         : "Local demo receipt: unsigned and not from the gateway. Never fulfil an order from it.";
       itemizedCard.removeAttribute("hidden");
       var detail = { session_id: r.session_id, itemized_receipt: JSON.parse(canonical(r)), raw_itemized_receipt: st.itemizedRaw ? JSON.parse(JSON.stringify(st.itemizedRaw)) : null };
@@ -2661,8 +2661,8 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10", opt
       totalAmt.textContent = sompiToKas(t) + " KAS";
       bdTitle.textContent = f === BigInt(0) ? "One transaction, one output" : "One transaction, two outputs";
       // Zero fee: either the testnet-10 launch tier (0 bps) or the 0% under 26.67 KAS waiver (fee below the 0.2 KAS minimum).
-      var zeroWhy = sc.feeBps === 0 ? (IS_MAINNET ? "no on-chain KasGate protocol fee" : "no KasGate fee on the testnet-10 launch tier") : "no KasGate fee: 0% under 26.67 KAS";
-      scBuyerNote.textContent = (f === BigInt(0) ? "Buyer pays all: send the single swap-deposit output in ONE " + NET_NAME + " transaction (" + zeroWhy + ")." : "Buyer pays all: put BOTH outputs in ONE " + NET_NAME + " transaction.") + " The merchant receives exactly $" + price.amount + " " + STABLE_RAILS[sc.rail].asset + "; the swap spread from the live fixed-rate quote is inside output 1, the Kaspa network fee is paid at cost, and KasGate never holds either output.";
+      var zeroWhy = sc.feeBps === 0 ? (IS_MAINNET ? "no onchain KasGate protocol fee" : "no KasGate fee on the testnet-10 launch tier") : "no KasGate fee: 0% under 26.67 KAS";
+      scBuyerNote.textContent = (f === BigInt(0) ? "Buyer pays all: send the single swap-deposit output in ONE " + NET_NAME + " transaction (" + zeroWhy + ")." : "Buyer pays all: put BOTH outputs in ONE " + NET_NAME + " transaction.") + " The merchant receives exactly $" + price.amount + " " + STABLE_RAILS[sc.rail].asset + "; the swap spread from the live fixed rate quote is inside output 1, the Kaspa network fee is paid at cost, and KasGate never holds either output.";
       sc.validUntil = validUntil;
       renderStableFees(x, f);
       breakdownCard.removeAttribute("hidden");
@@ -2688,7 +2688,7 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10", opt
           if (sc.tick) { clearInterval(sc.tick); sc.tick = null; }
           scPayCard.setAttribute("hidden", "hidden");
           lockBtn.setAttribute("hidden", "hidden");
-          scSet("The fixed-rate quote expired. Close and reopen the checkout for a fresh quote; do not pay this one.", "err");
+          scSet("The fixed rate quote expired. Close and reopen the checkout for a fresh quote; do not pay this one.", "err");
         }
       }
       t();
@@ -2703,7 +2703,7 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10", opt
         return;
       }
       var fallback = stage === "quote" ? "Could not get a stablecoin quote." : stage === "open" ? "Could not open the stablecoin settlement." : "The payment was not accepted.";
-      if (status === 401) fallback = "Stablecoin settlement must be opened by the merchant (a signed-in KasGate session or the merchant's own server). Pay with Direct KAS.";
+      if (status === 401) fallback = "Stablecoin settlement must be opened by the merchant (a signed in KasGate session or the merchant's own server). Pay with Direct KAS.";
       var msg = res ? (status === 401 ? fallback : errorText(res, fallback)) : "KasGate Pay is unreachable right now. Try again.";
       if (stage === "pay") { scTxMsg.textContent = msg; scTxMsg.className = "msg err"; } else scSet(msg, "err");
     }
@@ -2713,7 +2713,7 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10", opt
       if (sc.sim) { simStableQuote(); return; }
       if (sandboxOk() && !config.stablecoinExplicit) { startStableSim("this is a Testnet-10 sandbox order, and live swaps only open for real (non-demo) orders."); return; }
       setBusy(true);
-      scSet("Requesting a fixed-rate quote\u2026", "note");
+      scSet("Requesting a fixed rate quote\u2026", "note");
       stableApi("/quote", "POST", { settlement_rail: sc.rail, merchant_payout_usd: price.amount }).then(function (res) {
         if (!alive()) return;
         setBusy(false);
@@ -2723,7 +2723,7 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10", opt
         if (!readRefund()) return;
         showBreakdown(q.x, q.f, q.t, null, q.treasury, q.validUntil);
         lockBtn.removeAttribute("hidden");
-        scSet("Fixed-rate quote from " + swapPartnerLabel(q.provider) + ". Lock it to get the provider deposit address.", "note");
+        scSet("Fixed rate quote from " + swapPartnerLabel(q.provider) + ". Lock it to get the provider deposit address.", "note");
       }, function () { if (alive()) { setBusy(false); handleStableFailure(null, "quote"); } });
     }
     function openStableSettlement() {
@@ -2807,7 +2807,7 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10", opt
     }
     function setHidden(el, on) { if (on) el.setAttribute("hidden", "hidden"); else el.removeAttribute("hidden"); }
     var KAS_RECEIVED_TITLE = "Payment received on Kaspa";
-    var KAS_RECEIVED_SUB = "Your KAS payment is confirmed on-chain. USDC is settling to the merchant in the background (about 2 to 3 min). You can safely close this window.";
+    var KAS_RECEIVED_SUB = "Your KAS payment is confirmed onchain. USDC is settling to the merchant in the background (about 2 to 3 min). You can safely close this window.";
     /**
      * 1-output USDC checkout only. Buyer-facing view switch: once the KAS payment is on Kaspa L1, replace the payment
      * request (QR, deposit address, countdown, txid fallback) with a confirmed state. Backend status is untouched.
@@ -2840,7 +2840,7 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10", opt
       } else {
         krTitle.textContent = KAS_RECEIVED_TITLE;
         if (v.hold) {
-          krSub.textContent = "Your KAS payment is confirmed on-chain. " + v.detail + " You can safely close this window.";
+          krSub.textContent = "Your KAS payment is confirmed onchain. " + v.detail + " You can safely close this window.";
           pill = "Background settlement: payment under review"; tone = "hold";
         } else {
           krSub.textContent = KAS_RECEIVED_SUB;
