@@ -1303,7 +1303,7 @@ class MerchantRead(ReadModel):
         default="USD",
         description=(
             "Currency the merchant files taxes in: USD, EUR, GBP, CAD, AUD, JPY, CHF, NZD, SGD, "
-            "HKD, SEK, NOK or DKK. Default: USD."
+            "HKD, SEK, NOK, DKK or RON. Default: USD."
         ),
     )
     has_passkey: bool = False
@@ -1330,7 +1330,7 @@ class MerchantUpdate(StrictModel):
         default=None,
         description=(
             "Currency the merchant files taxes in: USD, EUR, GBP, CAD, AUD, JPY, CHF, NZD, SGD, "
-            "HKD, SEK, NOK or DKK. Omit this field to keep the current setting. Any other value, "
+            "HKD, SEK, NOK, DKK or RON. Omit this field to keep the current setting. Any other value, "
             "including null, returns 422."
         ),
     )
@@ -1340,7 +1340,7 @@ class MerchantUpdate(StrictModel):
     def _filing_currency(cls, value: str | None) -> str | None:
         if value is None:
             return None
-        allowed = ("USD", "EUR", "GBP", "CAD", "AUD", "JPY", "CHF", "NZD", "SGD", "HKD", "SEK", "NOK", "DKK")
+        allowed = ("USD", "EUR", "GBP", "CAD", "AUD", "JPY", "CHF", "NZD", "SGD", "HKD", "SEK", "NOK", "DKK", "RON")
         code = value.strip().upper()
         if code not in allowed:
             raise ValueError("filing_currency must be one of " + ", ".join(allowed))

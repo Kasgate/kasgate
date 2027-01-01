@@ -8350,6 +8350,7 @@ components:
           - SEK
           - NOK
           - DKK
+          - RON
           default: USD
           description: 'Currency the merchant files taxes in. Default: USD.'
       required:
@@ -8396,6 +8397,7 @@ components:
           - SEK
           - NOK
           - DKK
+          - RON
           description: 'Currency the merchant files taxes in. Omit this field to keep the current setting. Any other value, including null, returns 422.'
     PayRefundConfirmRequest:
       additionalProperties: false

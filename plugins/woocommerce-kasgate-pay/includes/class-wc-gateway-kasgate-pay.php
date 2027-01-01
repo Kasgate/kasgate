@@ -31,7 +31,7 @@ class KasGate_Pay_WC_Gateway extends WC_Payment_Gateway {
 	public const META_NETWORK    = '_kasgate_pay_network';
 	public const META_CURRENCY   = '_kasgate_pay_currency';
 
-	public const SUPPORTED_CURRENCIES = array( 'USD', 'EUR', 'GBP', 'CAD', 'AUD', 'JPY', 'CHF', 'NZD', 'SGD', 'HKD', 'SEK', 'NOK', 'DKK' );
+	public const SUPPORTED_CURRENCIES = array( 'USD', 'EUR', 'GBP', 'CAD', 'AUD', 'JPY', 'CHF', 'NZD', 'SGD', 'HKD', 'SEK', 'NOK', 'DKK', 'RON' );
 
 	/** @var bool Whether a local currency lookup failed and the webhook should be retried. */
 	private $currency_retry = false;

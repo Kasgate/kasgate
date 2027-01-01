@@ -47,7 +47,7 @@ if ( ! function_exists( 'kasgate_pay_format_fiat_amount' ) ) {
 		if ( 'USD' === $currency ) {
 			return KasGate_Pay_WC_Gateway::format_usd_amount( $total );
 		}
-		if ( ! in_array( $currency, array( 'EUR', 'GBP', 'CAD', 'AUD', 'JPY', 'CHF', 'NZD', 'SGD', 'HKD', 'SEK', 'NOK', 'DKK' ), true ) ) {
+		if ( ! in_array( $currency, array( 'EUR', 'GBP', 'CAD', 'AUD', 'JPY', 'CHF', 'NZD', 'SGD', 'HKD', 'SEK', 'NOK', 'DKK', 'RON' ), true ) ) {
 			return null;
 		}
 		if ( is_float( $total ) ) {

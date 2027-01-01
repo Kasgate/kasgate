@@ -201,7 +201,7 @@ function renderGuideMarkdown(slug: string, env: NetEnv): string | null {
         "",
         "The Orders, Bookkeeping and Period & tax CSV exports include `refund_kas_usd_rate` (the KAS/USD rate stored when the refund completed) and `refund_usd_value` (the USD value of that refund), followed by three filing currency columns at the end: `filing_currency`, `kas_filing_rate_at_sale`, and `kas_filing_rate_at_refund`.",
         "",
-        "Merchants can price payment links, POS charges, and checkout buttons in USD, EUR, GBP, CAD, AUD, JPY, CHF, NZD, SGD, HKD, SEK, NOK, or DKK, with the 900 second rate lock unchanged (JPY amounts must be whole numbers). Stablecoin payouts stay pegged to USD, even when you price in another currency.",
+        "Merchants can price payment links, POS charges, and checkout buttons in USD, EUR, GBP, CAD, AUD, JPY, CHF, NZD, SGD, HKD, SEK, NOK, DKK, or RON, with the 900 second rate lock unchanged (JPY amounts must be whole numbers). Stablecoin payouts stay pegged to USD, even when you price in another currency.",
         "",
         "Sale rows use the KAS/USD rate locked at checkout. Refund rows use the KAS/USD rate on the day the refund completed. Sale rows leave these two refund columns blank, as do older refunds that have no stored rate.",
         "",
@@ -230,7 +230,7 @@ function renderGuideMarkdown(slug: string, env: NetEnv): string | null {
         "",
         "## Store Currencies",
         "",
-        "KasGate Pay supports USD, EUR, GBP, CAD, AUD, JPY, CHF, NZD, SGD, HKD, SEK, NOK and DKK and sends the WooCommerce store currency with each order. The quote is locked for 900 seconds. For any other store currency, the plugin settings show a notice and KasGate Pay accepts only orders priced in USD. USDC and USDT payouts remain pegged to USD.",
+        "KasGate Pay supports USD, EUR, GBP, CAD, AUD, JPY, CHF, NZD, SGD, HKD, SEK, NOK, DKK and RON and sends the WooCommerce store currency with each order. The quote is locked for 900 seconds. For any other store currency, the plugin settings show a notice and KasGate Pay accepts only orders priced in USD. USDC and USDT payouts remain pegged to USD.",
         ...guidedStoreSetupMarkdown("woocommerce"),
       ].join("\n");
 

@@ -74,7 +74,7 @@ export default function WooCommerceGuidePage() {
         <p>Make sure you have:</p>
         <ul className="list-disc space-y-2 pl-5">
           <li>A WordPress store with WooCommerce installed and active (WordPress 6.2 or newer, WooCommerce 8.2 or newer, PHP 8.1 or newer).</li>
-          <li>Your store currency set to one of these: USD, EUR, GBP, CAD, AUD, JPY, CHF, NZD, SGD, HKD, SEK, NOK and DKK. KasGate Pay uses your store currency and locks the quote for 900 seconds. JPY amounts are whole numbers. If your store uses another currency, KasGate Pay shows a notice in its settings and accepts only orders priced in USD, without converting other prices. USDC and USDT payouts remain pegged to USD.</li>
+          <li>Your store currency set to one of these: USD, EUR, GBP, CAD, AUD, JPY, CHF, NZD, SGD, HKD, SEK, NOK, DKK and RON. KasGate Pay uses your store currency and locks the quote for 900 seconds. JPY amounts are whole numbers. If your store uses another currency, KasGate Pay shows a notice in its settings and accepts only orders priced in USD, without converting other prices. USDC and USDT payouts remain pegged to USD.</li>
           <li>HTTPS turned on for your store, so payment confirmations can reach it.</li>
           <li>
             A KasGate merchant API key (it starts with <C>kg_</C>). Sign in to your{" "}

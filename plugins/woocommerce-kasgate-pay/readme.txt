@@ -26,7 +26,7 @@ KasGate Pay for WooCommerce lets your store accept KAS, USDC, and USDT payments 
 
 * WordPress 6.2 or later and PHP 8.1 or later.
 * WooCommerce 8.2 or later.
-* Store currency set to one of: USD, EUR, GBP, CAD, AUD, JPY, CHF, NZD, SGD, HKD, SEK, NOK and DKK.
+* Store currency set to one of: USD, EUR, GBP, CAD, AUD, JPY, CHF, NZD, SGD, HKD, SEK, NOK, DKK and RON.
 * A KasGate merchant account with a merchant API key.
 * HTTPS enabled on your store for webhook delivery.
 
@@ -80,7 +80,7 @@ No. KasGate Pay is non-custodial. Buyers pay from their own Kaspa wallet and fun
 
 = Which currencies are supported? =
 
-KasGate Pay supports USD, EUR, GBP, CAD, AUD, JPY, CHF, NZD, SGD, HKD, SEK, NOK and DKK. The plugin sends your WooCommerce store currency and the exact order total for your currency to KasGate Pay. JPY amounts are whole numbers. KasGate Pay creates the quote and locks it for 900 seconds. The value of each order must be between 0.01 and 10,000.00 USD.
+KasGate Pay supports USD, EUR, GBP, CAD, AUD, JPY, CHF, NZD, SGD, HKD, SEK, NOK, DKK and RON. The plugin sends your WooCommerce store currency and the exact order total for your currency to KasGate Pay. JPY amounts are whole numbers. KasGate Pay creates the quote and locks it for 900 seconds. The value of each order must be between 0.01 and 10,000.00 USD.
 
 If your store uses another currency, KasGate Pay keeps its previous USD behaviour. The plugin settings show a notice, and KasGate Pay is hidden from checkout unless an order is priced in USD. The plugin does not convert unsupported currencies itself.
 

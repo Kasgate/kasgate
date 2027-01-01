@@ -170,7 +170,7 @@ class Merchant(TimestampMixin, Base):
         CheckConstraint("refund_basis_default IN ('usd_value', 'kas_amount')", name="refund_basis_default_known"),
         CheckConstraint(
             "filing_currency IN ("
-            "'USD', 'EUR', 'GBP', 'CAD', 'AUD', 'JPY', 'CHF', 'NZD', 'SGD', 'HKD', 'SEK', 'NOK', 'DKK')",
+            "'USD', 'EUR', 'GBP', 'CAD', 'AUD', 'JPY', 'CHF', 'NZD', 'SGD', 'HKD', 'SEK', 'NOK', 'DKK', 'RON')",
             name="filing_currency_known",
         ),
     )

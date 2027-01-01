@@ -94,7 +94,7 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10", opt
   var KUSDT_ENABLED = !IS_MAINNET && NETWORK === "kaspa:testnet-10";
   var KUSDT_STATUS = "Testnet 10 experimental";
   var KUSDT_SUB = "Direct Kaspa L1 settlement in kUSDT through a KCC-20 covenant, with 6 decimals and no cross chain swap. Experimental on Testnet 10.";
-  var SUPPORTED_CURRENCIES = ["USD", "EUR", "GBP", "CAD", "AUD", "JPY", "CHF", "NZD", "SGD", "HKD", "SEK", "NOK", "DKK"];
+  var SUPPORTED_CURRENCIES = ["USD", "EUR", "GBP", "CAD", "AUD", "JPY", "CHF", "NZD", "SGD", "HKD", "SEK", "NOK", "DKK", "RON"];
   function normCurrency(v) {
     if (typeof v !== "string") return "USD";
     var c = v.trim().toUpperCase();
@@ -110,6 +110,7 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10", opt
     if (c === "EUR") return "€" + str + " EUR";
     if (c === "GBP") return "£" + str + " GBP";
     if (c === "JPY") return "¥" + str + " JPY";
+    if (c === "RON") return str + " lei RON";
     return str + " " + c;
   }
   function parseFiatPrice(raw, currency) {

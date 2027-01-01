@@ -39,6 +39,7 @@ FILING_CURRENCIES: Final = (
     "SEK",
     "NOK",
     "DKK",
+    "RON",
 )
 ZERO_DECIMAL_CURRENCIES: Final = frozenset({"JPY"})
 ECB_DAILY_URL: Final = "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml"
