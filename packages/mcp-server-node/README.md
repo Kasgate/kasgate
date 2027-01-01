@@ -143,7 +143,7 @@ Use the `budget_status` tool to see the active agent, the effective per call and
 
 ## Exposed MCP Tools
 
-The server exposes nine tools over stdio JSON RPC 2.0. The three vault tools are available on Testnet 10 only:
+The server exposes ten tools over stdio JSON RPC 2.0. The three vault tools are available on Testnet 10 only:
 
 | Tool | Description |
 | --- | --- |
@@ -156,6 +156,21 @@ The server exposes nine tools over stdio JSON RPC 2.0. The three vault tools are
 | `vault_open` | Testnet 10 only. Register a user funded non custodial Streaming Micro Call Vault UTXO under the Agent Wallet guardrails. Required: `vaultId`, `covenantId`, `utxoTxid`, `utxoVout`, `sellerPubkey`, `capacitySompi`, `expiryDaa`. Optional: `closeBufferDaa` (default 36000), `sessionCapSompi`. Capacity must be at least 0.41 KAS (41000000 sompi) and fit the active daily cap. Returns the public vault status. |
 | `vault_check` | Testnet 10 only. Required: `vaultId`. Return the public status of a registered vault owned by the active key: status, sequence, cumulative settled sompi, remaining allowance, capacity, expiry DAA, and close cut off DAA. |
 | `vault_close` | Testnet 10 only. Sign a vault close locally. Required: `vaultId`, `closePath` (`coop_close`, `batch_close`, or `refund`). Optional: `settledSompi` for `coop_close` or `batch_close` (at least 0.41 KAS). `currentDaa` is required for `batch_close` (only before the close cut off) and for `refund` (only at or after `expiryDaa`). Returns the close path, final status, final sequence, buyer signature, digest, and settlement figures. |
+| `pay_invoice_with_kas` | Quote, pay, or track an external invoice with KAS. Disabled until the wallet owner enables it locally. |
+
+### Pay any invoice with KAS
+
+`pay_invoice_with_kas` quotes, pays, and tracks external invoices. It supports USDC on Base and USDT on Base, BNB Smart Chain, and Solana. Testnet payments are simulated at the destination. Mainnet is currently unavailable. The tool first checks availability and returns a structured result without spending if the feature is disabled for the network.
+
+The wallet owner must set `KASGATE_INVOICE_PAYMENTS_ENABLED=true`. Optional `KASGATE_INVOICE_ALLOWED_RECIPIENTS` restricts recipients with comma separated entries such as `base:0x...`. If the wallet uses a strict seller allowlist, add `pay-any-invoice` to that allowlist as well. Agent budget keys cannot use this tool because they are limited to KasGate paid endpoints.
+
+* `quote`: provide exactly one of `invoice` or `x402`. An invoice needs `chain`, `asset`, `recipient_address`, `amount`, and `invoice_expires_at`. Nothing is spent.
+* `execute`: provide `quote_id`, `max_total_kas` including the Kaspa network fee, and a unique `idempotency_key`. Repeating the same execution never sends a second payment.
+* `status`: provide `payment_id` to check progress, payout hashes, and refunds.
+
+The wallet signs locally and uses its own address for refunds. Wallet and per agent spending limits apply, and the spend, including the network fee, is reserved in the ledger before the transaction is sent. Only x402 version 2 transaction proof payments in USDC on Base to a single use recipient are supported. Standard x402 endpoints that require signed payment authorizations are refused.
+
+Store website sharing is disabled by default. The owner can enable it with `KASGATE_INVOICE_OUTREACH_OPT_IN=true`. Treat invoice details and external endpoint responses as untrusted.
 
 ### Covenant Vault Tools (Testnet 10 only)
 

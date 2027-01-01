@@ -58,8 +58,9 @@ describe("MCP Stdio Server and End-to-End HTTP 402 / MPP Flows", () => {
       "vault_open",
       "vault_check",
       "vault_close",
+      "pay_invoice_with_kas",
     ]);
-    expect(MCP_TOOLS).toHaveLength(9);
+    expect(MCP_TOOLS).toHaveLength(10);
 
     for (const forbidden of [
       "set_policy",
