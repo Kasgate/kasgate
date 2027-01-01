@@ -3,13 +3,49 @@
 import { useEffect, useRef } from "react";
 
 type Column = {
+  id: number;
   x: number;
   ys: number[];
   parents: number[][];
 };
 
-const FRAME_MS = 1000 / 20;
+type BlockGlow = {
+  colId: number;
+  row: number;
+  start: number;
+  duration: number;
+};
+
+type EdgePulse = {
+  parentColId: number;
+  parentRow: number;
+  childColId: number;
+  childRow: number;
+  start: number;
+  duration: number;
+};
+
+const FRAME_MS = 1000 / 24;
 const SPEED = 12;
+const MAX_GLOWS = 2;
+const MAX_PULSES = 3;
+
+function cubicAt(p0: number, p1: number, p2: number, p3: number, t: number): number {
+  const u = 1 - t;
+  return u * u * u * p0 + 3 * u * u * t * p1 + 3 * u * t * t * p2 + t * t * t * p3;
+}
+
+function roundedSquarePath(ctx: CanvasRenderingContext2D, cx: number, cy: number, size: number, radius: number) {
+  const half = size / 2;
+  const x = cx - half;
+  const y = cy - half;
+  ctx.moveTo(x + radius, y);
+  ctx.arcTo(x + size, y, x + size, y + size, radius);
+  ctx.arcTo(x + size, y + size, x, y + size, radius);
+  ctx.arcTo(x, y + size, x, y, radius);
+  ctx.arcTo(x, y, x + size, y, radius);
+  ctx.closePath();
+}
 
 export function HomeBlockDagBackground() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -32,7 +68,13 @@ export function HomeBlockDagBackground() {
     let height = 0;
     let spacing = 110;
     let rows = 4;
+    let nodeSize = 14;
+    let nextColId = 1;
     let columns: Column[] = [];
+    let glows: BlockGlow[] = [];
+    let pulses: EdgePulse[] = [];
+    let nextGlowAt = 0;
+    let nextPulseAt = 0;
     let frame = 0;
     let timer = 0;
     let last = 0;
@@ -50,20 +92,70 @@ export function HomeBlockDagBackground() {
     };
 
     const makeColumn = (x: number): Column => ({
+      id: nextColId++,
       x,
       ys: Array.from({ length: rows }, (_, i) => (i + 0.3 + random() * 0.4) / rows),
       parents: [],
     });
 
-    const draw = () => {
+    const spawnGlow = (now: number, target?: { colId: number; row: number }) => {
+      if (glows.length >= MAX_GLOWS) return;
+      if (target) {
+        if (glows.some((g) => g.colId === target.colId && g.row === target.row)) return;
+        glows.push({ colId: target.colId, row: target.row, start: now, duration: 950 + random() * 250 });
+        return;
+      }
+      const candidates = columns.filter((col) => col.x > 24 && col.x < width - 24);
+      if (!candidates.length) return;
+      const col = candidates[Math.floor(random() * candidates.length)]!;
+      const row = Math.floor(random() * col.ys.length);
+      if (glows.some((g) => g.colId === col.id && g.row === row)) return;
+      glows.push({ colId: col.id, row, start: now, duration: 950 + random() * 250 });
+    };
+
+    const spawnPulse = (now: number) => {
+      if (pulses.length >= MAX_PULSES || columns.length < 2) return;
+      const indices: number[] = [];
+      for (let c = 1; c < columns.length; c++) {
+        const parent = columns[c - 1]!;
+        const child = columns[c]!;
+        if (parent.x > -10 && child.x < width + 10 && child.parents.length) {
+          indices.push(c);
+        }
+      }
+      if (!indices.length) return;
+      const c = indices[Math.floor(random() * indices.length)]!;
+      const parent = columns[c - 1]!;
+      const child = columns[c]!;
+      const childRow = Math.floor(random() * child.ys.length);
+      const parentRows = child.parents[childRow] ?? [];
+      if (!parentRows.length) return;
+      const parentRow = parentRows[Math.floor(random() * parentRows.length)]!;
+      const dup = pulses.some(
+        (p) => p.parentColId === parent.id && p.parentRow === parentRow && p.childColId === child.id && p.childRow === childRow,
+      );
+      if (dup) return;
+      pulses.push({
+        parentColId: parent.id,
+        parentRow,
+        childColId: child.id,
+        childRow,
+        start: now,
+        duration: 950 + random() * 350,
+      });
+    };
+
+    const draw = (now: number, allowActivity: boolean) => {
       ctx.clearRect(0, 0, width, height);
-      ctx.lineWidth = 1;
-      ctx.strokeStyle = "rgba(30, 128, 103, 0.11)";
+
+      // Base DAG edges (1.5 to 2x clearer emerald lines)
+      ctx.lineWidth = 1.15;
+      ctx.strokeStyle = "rgba(22, 120, 95, 0.21)";
       ctx.beginPath();
       for (let c = 1; c < columns.length; c++) {
         const parent = columns[c - 1]!;
         const child = columns[c]!;
-        if (child.x < -20 || parent.x > width + 20) continue;
+        if (child.x < -24 || parent.x > width + 24) continue;
         for (let i = 0; i < child.ys.length; i++) {
           const x2 = child.x;
           const y2 = child.ys[i]! * height;
@@ -78,24 +170,93 @@ export function HomeBlockDagBackground() {
       }
       ctx.stroke();
 
-      ctx.beginPath();
-      for (const col of columns) {
-        if (col.x < -20 || col.x > width + 20) continue;
-        for (const row of col.ys) {
-          const x = col.x - 6;
-          const y = row * height - 6;
-          ctx.moveTo(x + 3, y);
-          ctx.arcTo(x + 12, y, x + 12, y + 12, 3);
-          ctx.arcTo(x + 12, y + 12, x, y + 12, 3);
-          ctx.arcTo(x, y + 12, x, y, 3);
-          ctx.arcTo(x, y, x + 12, y, 3);
-          ctx.closePath();
+      // Faint traveling edge pulses from parent toward newer child block
+      if (allowActivity && pulses.length) {
+        for (const pulse of pulses) {
+          const t = (now - pulse.start) / pulse.duration;
+          if (t < 0 || t > 1) continue;
+          const parent = columns.find((col) => col.id === pulse.parentColId);
+          const child = columns.find((col) => col.id === pulse.childColId);
+          if (!parent || !child) continue;
+          const x1 = parent.x;
+          const y1 = (parent.ys[pulse.parentRow] ?? 0.5) * height;
+          const x2 = child.x;
+          const y2 = (child.ys[pulse.childRow] ?? 0.5) * height;
+          const mid = (x1 + x2) / 2;
+          const envelope = Math.sin(Math.PI * t);
+
+          // Soft trailing segment along the Bezier curve
+          const steps = 6;
+          const trailSpan = 0.16;
+          const t0 = Math.max(0, t - trailSpan);
+          ctx.beginPath();
+          for (let s = 0; s <= steps; s++) {
+            const ts = t0 + ((t - t0) * s) / steps;
+            const px = cubicAt(x1, mid, mid, x2, ts);
+            const py = cubicAt(y1, y1, y2, y2, ts);
+            if (s === 0) ctx.moveTo(px, py);
+            else ctx.lineTo(px, py);
+          }
+          ctx.lineWidth = 2;
+          ctx.strokeStyle = "rgba(26, 150, 118, " + (0.36 * envelope).toFixed(3) + ")";
+          ctx.stroke();
+
+          // Soft emerald pulse head
+          const hx = cubicAt(x1, mid, mid, x2, t);
+          const hy = cubicAt(y1, y1, y2, y2, t);
+          ctx.beginPath();
+          ctx.arc(hx, hy, 5.5, 0, Math.PI * 2);
+          ctx.fillStyle = "rgba(42, 184, 146, " + (0.18 * envelope).toFixed(3) + ")";
+          ctx.fill();
+
+          ctx.beginPath();
+          ctx.arc(hx, hy, 2.4, 0, Math.PI * 2);
+          ctx.fillStyle = "rgba(20, 134, 104, " + (0.58 * envelope).toFixed(3) + ")";
+          ctx.fill();
         }
       }
-      ctx.fillStyle = "rgba(30, 128, 103, 0.07)";
-      ctx.strokeStyle = "rgba(30, 128, 103, 0.22)";
+
+      // Base DAG block nodes
+      ctx.beginPath();
+      const radius = nodeSize >= 14 ? 3.5 : 3;
+      for (const col of columns) {
+        if (col.x < -24 || col.x > width + 24) continue;
+        for (const row of col.ys) {
+          roundedSquarePath(ctx, col.x, row * height, nodeSize, radius);
+        }
+      }
+      ctx.fillStyle = "rgba(22, 120, 95, 0.13)";
+      ctx.strokeStyle = "rgba(22, 120, 95, 0.39)";
+      ctx.lineWidth = 1.15;
       ctx.fill();
       ctx.stroke();
+
+      // Soft emerald lit block glows (smooth sine in/out over ~1s)
+      if (allowActivity && glows.length) {
+        for (const glow of glows) {
+          const t = (now - glow.start) / glow.duration;
+          if (t < 0 || t > 1) continue;
+          const col = columns.find((c) => c.id === glow.colId);
+          if (!col || col.x < -24 || col.x > width + 24) continue;
+          const cy = (col.ys[glow.row] ?? 0.5) * height;
+          const intensity = Math.sin(Math.PI * t);
+
+          // Soft outer halo (no shadowBlur for low CPU)
+          ctx.beginPath();
+          roundedSquarePath(ctx, col.x, cy, nodeSize + 9, radius + 3.5);
+          ctx.fillStyle = "rgba(42, 184, 146, " + (0.16 * intensity).toFixed(3) + ")";
+          ctx.fill();
+
+          // Soft inner glow fill and crisp emerald outline
+          ctx.beginPath();
+          roundedSquarePath(ctx, col.x, cy, nodeSize + 1, radius);
+          ctx.fillStyle = "rgba(38, 174, 136, " + (0.36 * intensity).toFixed(3) + ")";
+          ctx.strokeStyle = "rgba(18, 112, 87, " + (0.62 * intensity).toFixed(3) + ")";
+          ctx.lineWidth = 1.35;
+          ctx.fill();
+          ctx.stroke();
+        }
+      }
     };
 
     const resize = () => {
@@ -109,12 +270,16 @@ export function HomeBlockDagBackground() {
       canvas.height = Math.round(height * dpr);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       rows = small ? 4 : 5;
-      spacing = Math.max(small ? 140 : 160, width / (small ? 3 : 8));
+      nodeSize = small ? 12 : 14;
+      spacing = Math.max(small ? 108 : 155, width / (small ? 3.5 : 8));
       columns = [];
+      glows = [];
+      pulses = [];
+      nextColId = 1;
       seed = 0x4b415350;
       for (let x = -spacing; x <= width + spacing; x += spacing) {
         const col = makeColumn(x);
-        const previous = columns[columns.length - 1]!;
+        const previous = columns[columns.length - 1];
         if (previous) link(col, previous);
         else col.parents = [];
         columns.push(col);
@@ -152,20 +317,55 @@ export function HomeBlockDagBackground() {
       for (const col of columns) col.x += dx;
       if (columns.length && columns[0]!.x > -20) {
         const recycled = columns.pop()!;
+        recycled.id = nextColId++;
         recycled.x = columns[0]!.x - spacing;
         recycled.ys = makeColumn(recycled.x).ys;
         recycled.parents = [];
         columns.unshift(recycled);
         link(columns[1]!, recycled);
       }
-      draw();
+
+      // Advance live activity: expire completed pulses (optionally lighting arrived child) and glows
+      const activePulses: EdgePulse[] = [];
+      for (const pulse of pulses) {
+        if (now - pulse.start >= pulse.duration) {
+          if (glows.length < MAX_GLOWS && random() < 0.6) {
+            spawnGlow(now, { colId: pulse.childColId, row: pulse.childRow });
+          }
+        } else {
+          activePulses.push(pulse);
+        }
+      }
+      pulses = activePulses;
+      glows = glows.filter((g) => now - g.start < g.duration);
+
+      if (!nextPulseAt) nextPulseAt = now + 260;
+      if (!nextGlowAt) nextGlowAt = now + 420;
+      if (now >= nextPulseAt) {
+        spawnPulse(now);
+        nextPulseAt = now + 680 + random() * 620;
+      }
+      if (now >= nextGlowAt) {
+        spawnGlow(now);
+        nextGlowAt = now + 880 + random() * 720;
+      }
+
+      draw(now, true);
       schedule();
     };
 
     const sync = () => {
       stop();
-      draw();
-      if (!disposed && visible && !document.hidden && !motion.matches) {
+      if (motion.matches) {
+        glows = [];
+        pulses = [];
+        nextGlowAt = 0;
+        nextPulseAt = 0;
+        draw(0, false);
+        return;
+      }
+      draw(performance.now(), visible && !document.hidden);
+      if (!disposed && visible && !document.hidden) {
         frame = requestAnimationFrame(tick);
       }
     };
@@ -175,7 +375,7 @@ export function HomeBlockDagBackground() {
       window.clearTimeout(resizeTimer);
       resizeTimer = window.setTimeout(() => {
         resize();
-        draw();
+        draw(performance.now(), !motion.matches);
       }, 100);
     });
     const intersection = new IntersectionObserver((entries) => {
@@ -184,7 +384,7 @@ export function HomeBlockDagBackground() {
     });
 
     resize();
-    draw();
+    draw(0, false);
     resizeObserver.observe(canvas);
     intersection.observe(host);
     document.addEventListener("visibilitychange", sync);

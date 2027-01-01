@@ -472,8 +472,8 @@ html {
   user-select: none;
 }
 .home-blockdag canvas {
-  -webkit-mask-image: linear-gradient(to right, transparent, #000 80px, #000 calc(100% - 80px), transparent);
-  mask-image: linear-gradient(to right, transparent, #000 80px, #000 calc(100% - 80px), transparent);
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 32px, #000 calc(100% - 32px), transparent);
+  mask-image: linear-gradient(to right, transparent, #000 32px, #000 calc(100% - 32px), transparent);
   position: sticky;
   top: 0;
   display: block;
@@ -481,6 +481,32 @@ html {
   height: 100vh;
   height: 100svh;
 }
+@media (min-width: 640px) {
+  .home-blockdag canvas {
+    -webkit-mask-image: linear-gradient(to right, transparent, #000 80px, #000 calc(100% - 80px), transparent);
+    mask-image: linear-gradient(to right, transparent, #000 80px, #000 calc(100% - 80px), transparent);
+  }
+}
+.home-blockdag-page .retail-hero-copy {
+  position: relative;
+  z-index: 1;
+}
+.home-blockdag-page .retail-hero-copy::before {
+  content: "";
+  position: absolute;
+  inset: -1.5rem -1rem;
+  z-index: -1;
+  pointer-events: none;
+  border-radius: 2rem;
+  background: radial-gradient(
+    ellipse 78% 72% at 50% 48%,
+    rgba(250, 247, 240, 0.88) 0%,
+    rgba(250, 247, 240, 0.68) 48%,
+    rgba(250, 247, 240, 0.25) 74%,
+    transparent 92%
+  );
+}
+
 
 @media print {
   .buyer-tax-receipt [data-testid="receipt-refunds"] li {
