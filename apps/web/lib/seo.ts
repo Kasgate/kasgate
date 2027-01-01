@@ -9,8 +9,9 @@ export const MAINNET_API_URL = "https://api.kasgate.app";
 export const TESTNET_GATEWAY_URL = "https://gw-testnet.kasgate.app";
 
 /** Shared social preview image, always served from the mainnet host. */
-export const OG_IMAGE_URL = `${MAINNET_SITE_URL}/og.png?v=3`;
-const OG_IMAGE = { url: OG_IMAGE_URL, width: 1200, height: 630, alt: "KasGate: non custodial Kaspa payments with KasGate Pay, HTTP 402 pay per call APIs and MCP" };
+export const OG_IMAGE_URL = `${MAINNET_SITE_URL}/og.png?v=4`;
+export const OG_IMAGE_ALT = "KasGate: get paid online and in your store with payment links, counter QR codes, Shopify and WooCommerce, with prices in your local currency.";
+const OG_IMAGE = { url: OG_IMAGE_URL, width: 1200, height: 630, alt: OG_IMAGE_ALT };
 
 export function siteUrl(isTestnet: boolean = IS_TESTNET): string {
   return isTestnet ? TESTNET_SITE_URL : MAINNET_SITE_URL;
@@ -57,7 +58,7 @@ export function pageMetadata(seo: PageSeo, isTestnet: boolean = IS_TESTNET): Met
       card: "summary_large_image",
       title: seo.socialTitle ?? seo.title,
       description: seo.description,
-      images: [OG_IMAGE_URL],
+      images: [{ url: OG_IMAGE_URL, alt: OG_IMAGE_ALT }],
     },
   };
 }

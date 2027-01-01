@@ -5,7 +5,7 @@ import { SiteFooter, SiteHeader } from "@/components/site-chrome";
 import { WalletProvider } from "@/components/wallet-connector-modal";
 import { BETA_BANNER_BOOT_SCRIPT } from "@/lib/beta";
 import { IS_TESTNET } from "@/lib/config";
-import { OG_IMAGE_URL, rootNetworkMetadata } from "@/lib/seo";
+import { OG_IMAGE_ALT, OG_IMAGE_URL, rootNetworkMetadata } from "@/lib/seo";
 import "./globals.css";
 
 const SOCIAL_DESCRIPTION =
@@ -34,13 +34,13 @@ export const metadata: Metadata = {
     url: "/",
     title: "KasGate | Non Custodial Kaspa Payments",
     description: SOCIAL_DESCRIPTION,
-    images: [{ url: OG_IMAGE_URL, width: 1200, height: 630, alt: "KasGate: non custodial Kaspa payments with KasGate Pay, HTTP 402 pay per call APIs and MCP" }],
+    images: [{ url: OG_IMAGE_URL, width: 1200, height: 630, alt: OG_IMAGE_ALT }],
   },
   twitter: {
     card: "summary_large_image",
     title: "KasGate | Non Custodial Kaspa Payments",
     description: SOCIAL_DESCRIPTION,
-    images: [OG_IMAGE_URL],
+    images: [{ url: OG_IMAGE_URL, alt: OG_IMAGE_ALT }],
   },
 };
 
