@@ -12167,9 +12167,9 @@ components:
           type: string
           description: Maximum invoice payment in USD, inclusive. Default is 250.
         min_deposit_kas:
-          anyOf:
-          - type: string
-          - type: 'null'
+          type:
+          - string
+          - 'null'
           description: Minimum KAS deposit. Simulated payments require at least 5 KAS. Null for live payments, whose minimum and maximum KAS deposits depend on the swap quote and are included in an amount limit error.
         daily_recipient_cap_usd:
           type: string
