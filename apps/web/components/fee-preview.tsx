@@ -1,6 +1,6 @@
 import type { FeePreviewLine } from "@/lib/fee-preview";
 
-/** The unified 4-line pre-sign fee preview: Call / Order, KasGate Fee, L1 Network Fee and (stablecoin only) Swap Spread. */
+/** The unified 4-line pre-sign fee preview: Call / Order, KasGate Fee, L1 Network Fee and (stablecoin only) Swap spread. */
 export function FeePreview({ lines, title = "Before you sign", footnote }: { lines: readonly FeePreviewLine[]; title?: string; footnote?: string }) {
   return (
     <div className="min-w-0 rounded-lg border border-zinc-800 bg-zinc-950 p-4" data-fee-preview="">

@@ -51,7 +51,9 @@ _BASE_USDC_CONTRACT: Final = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
 
 def _error_response(exc: InvoiceSwapError) -> JSONResponse:
     headers = {"Retry-After": str(exc.retry_after)} if exc.retry_after is not None else None
-    body = InvoiceSwapErrorBody(error=exc.code, message=exc.message).model_dump(mode="json")
+    body = InvoiceSwapErrorBody(error=exc.code, message=exc.message, detail=exc.detail).model_dump(
+        mode="json", exclude_none=True
+    )
     return JSONResponse(status_code=exc.status_code, content=body, headers=headers)
 
 

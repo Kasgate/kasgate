@@ -32,6 +32,7 @@ import {
   errorText,
   expiryText,
   feePreviewLines,
+  invoiceLimitsText,
   isTerminalStatus,
   localInputToIso,
   normalizeStoreDomain,
@@ -538,7 +539,7 @@ export function PayAnyInvoiceClient() {
           <Field label="Store address">
             <input className={inputClass} value={recipient} onChange={(e) => setRecipient(e.target.value)} required autoComplete="off" spellCheck={false} data-testid="pay-any-invoice-recipient" />
           </Field>
-          <Field label={"Amount the store should receive" + (selectedRail ? " (" + selectedRail.asset + ")" : "")}>
+          <Field label={"Amount the store should receive" + (selectedRail ? " (" + selectedRail.asset + ")" : "")} hint={invoiceLimitsText(config?.limits)}>
             <input className={inputClass} value={amount} onChange={(e) => setAmount(e.target.value)} required inputMode="decimal" autoComplete="off" data-testid="pay-any-invoice-amount" />
           </Field>
           <Field label="Invoice expires at" hint="Your local time. The invoice needs at least four minutes left.">

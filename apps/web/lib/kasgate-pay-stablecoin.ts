@@ -481,7 +481,7 @@ export interface StablecoinSettlement {
   created_at: string;
   updated_at: string;
   settled_at: string | null;
-  /** Swap spread of the locked quote in bps, when the gateway reports it (drives the Swap Spread line). */
+  /** Swap spread of the locked quote in bps, when the gateway reports it (drives the Swap spread line). */
   spread_bps: number | null;
 }
 

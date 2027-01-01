@@ -21,7 +21,7 @@ export default function FeesPage() {
       title="Fee Disclosure"
       intro={
         <>
-          <p>KasGate has no sign-up, monthly or hidden fees. Every payment shows a four-line preview before you sign: Call / Order, KasGate Fee, L1 Network Fee and, for stablecoin payouts only, Swap Spread.</p>
+          <p>KasGate has no sign-up, monthly or hidden fees. Every payment shows a four-line preview before you sign: Call / Order, KasGate Fee, L1 Network Fee and, for stablecoin payouts only, Swap spread.</p>
           <dl className="grid gap-3 sm:grid-cols-2" data-fee-table="">
             {ROWS.map((r) => (
               <div key={r.product} className="card min-w-0 p-4">

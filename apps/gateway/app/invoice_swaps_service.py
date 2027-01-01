@@ -32,6 +32,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
 from app.invoice_swaps_schemas import (
+    InvoiceSwapAmountLimitDetail,
     InvoiceSwapAsset,
     InvoiceSwapChain,
     InvoiceSwapConfigResponse,
@@ -86,6 +87,8 @@ DELAYED_THRESHOLD_SECONDS: Final = 600
 STUCK_ALERT_SECONDS: Final = 1800
 MONITOR_WINDOW_DAYS: Final = 30
 MOCK_MIN_KAS: Final = Decimal("5")
+# The invoice amount must be strictly greater than this lower bound.
+MIN_INVOICE_PAYMENT_USD: Final = Decimal("0")
 MOCK_QUOTE_TTL_SECONDS: Final = 600
 MIN_SECRET_LENGTH: Final = 32
 MAX_SECRET_LENGTH: Final = 256
@@ -159,12 +162,14 @@ class InvoiceSwapError(Exception):
         status_code: int = 400,
         *,
         retry_after: int | None = None,
+        detail: InvoiceSwapAmountLimitDetail | None = None,
     ) -> None:
         super().__init__(message)
         self.code = code
         self.message = message
         self.status_code = status_code
         self.retry_after = retry_after
+        self.detail = detail
 
 
 def _sha256_hex(value: str) -> str:
@@ -217,16 +222,72 @@ def build_config_response(settings: Settings) -> InvoiceSwapConfigResponse:
         network=settings.kaspa_network,
         rails=rails,
         limits=InvoiceSwapLimitsInfo(
+            min_payment_usd=format(MIN_INVOICE_PAYMENT_USD, "f"),
+            min_payment_usd_exclusive=True,
             max_payment_usd=format(settings.swap_beta_max_checkout_usd, "f"),
+            min_deposit_kas=format(MOCK_MIN_KAS, "f") if settings.swap_provider_mode == "mock" else None,
             daily_recipient_cap_usd=format(settings.swap_beta_daily_merchant_cap_usd, "f"),
             daily_global_cap_usd=format(settings.swap_beta_daily_global_cap_usd, "f"),
             min_invoice_ttl_seconds=MIN_INVOICE_TTL_SECONDS,
             max_quote_ttl_seconds=MAX_QUOTE_TTL_SECONDS,
             send_close_buffer_seconds=SEND_CLOSE_BUFFER_SECONDS,
             platform_fee_bps=0,
-            partner_commission_bps=0,
         ),
     )
+
+
+def _limit_text(value: Decimal) -> str:
+    text = format(value, "f")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return text
+
+
+def _amount_out_of_range(
+    settings: Settings,
+    reason: str | None = None,
+    *,
+    min_deposit_kas: Decimal | None = None,
+    max_deposit_kas: Decimal | None = None,
+    daily: bool = False,
+) -> InvoiceSwapError:
+    minimum = _limit_text(MIN_INVOICE_PAYMENT_USD)
+    maximum = _limit_text(settings.swap_beta_max_checkout_usd)
+    kas_minimum = min_deposit_kas
+    if kas_minimum is None and settings.swap_provider_mode == "mock":
+        kas_minimum = MOCK_MIN_KAS
+    detail = InvoiceSwapAmountLimitDetail(
+        min_payment_usd=minimum,
+        min_payment_usd_exclusive=True,
+        max_payment_usd=maximum,
+        min_deposit_kas=_limit_text(kas_minimum) if kas_minimum is not None else None,
+        max_deposit_kas=_limit_text(max_deposit_kas) if max_deposit_kas is not None else None,
+        daily_recipient_cap_usd=_limit_text(settings.swap_beta_daily_merchant_cap_usd) if daily else None,
+        daily_global_cap_usd=_limit_text(settings.swap_beta_daily_global_cap_usd) if daily else None,
+    )
+    parts: list[str] = []
+    if reason:
+        parts.append(reason)
+    parts.append("The invoice amount must be greater than $" + minimum + " and no more than $" + maximum + ".")
+    if kas_minimum is not None and max_deposit_kas is not None:
+        parts.append(
+            "The KAS deposit must be at least "
+            + _limit_text(kas_minimum)
+            + " KAS and no more than "
+            + _limit_text(max_deposit_kas)
+            + " KAS."
+        )
+    elif kas_minimum is not None:
+        parts.append("The KAS deposit must be at least " + _limit_text(kas_minimum) + " KAS.")
+    if daily:
+        parts.append(
+            "The daily limit is $"
+            + str(detail.daily_recipient_cap_usd)
+            + " per recipient and $"
+            + str(detail.daily_global_cap_usd)
+            + " overall."
+        )
+    return InvoiceSwapError("amount_out_of_range", " ".join(parts), 422, detail=detail)
 
 
 def parse_rail_and_amount(
@@ -278,7 +339,7 @@ def parse_rail_and_amount(
         parsed = Decimal(raw_amount)
     except InvalidOperation:
         raise InvoiceSwapError("amount_out_of_range", "Amount must be a positive decimal number.", 422) from None
-    if not parsed.is_finite() or parsed <= 0:
+    if not parsed.is_finite() or parsed <= MIN_INVOICE_PAYMENT_USD:
         raise InvoiceSwapError("amount_out_of_range", "Amount must be greater than zero.", 422)
     exponent = parsed.as_tuple().exponent
     if not isinstance(exponent, int) or -exponent > decimals:
@@ -840,25 +901,30 @@ async def create_quote(
         redis, key=f"kasgate:invswap:q:h:{ip_hash}", limit=60, window_seconds=3600, fail_closed=False
     )
 
-    (
-        rail,
-        chain,
-        asset,
-        decimals,
-        amount_decimal,
-        amount_atomic,
-        amount_usd,
-        recipient_address,
-    ) = parse_rail_and_amount(
-        chain=payload.chain,
-        asset=payload.asset,
-        amount_text=payload.amount,
-        recipient_address=payload.recipient_address,
-        source=payload.source,
-        memo=payload.memo,
-        destination_tag=payload.destination_tag,
-        call_data=payload.call_data,
-    )
+    try:
+        (
+            rail,
+            chain,
+            asset,
+            decimals,
+            amount_decimal,
+            amount_atomic,
+            amount_usd,
+            recipient_address,
+        ) = parse_rail_and_amount(
+            chain=payload.chain,
+            asset=payload.asset,
+            amount_text=payload.amount,
+            recipient_address=payload.recipient_address,
+            source=payload.source,
+            memo=payload.memo,
+            destination_tag=payload.destination_tag,
+            call_data=payload.call_data,
+        )
+    except InvoiceSwapError as exc:
+        if exc.code == "amount_out_of_range":
+            raise _amount_out_of_range(settings, exc.message) from None
+        raise
 
     try:
         refund_address = validate_refund_address(
@@ -880,8 +946,8 @@ async def create_quote(
 
     try:
         check_single_checkout(settings, amount_usd)
-    except SwapCapExceededError as exc:
-        raise InvoiceSwapError("amount_out_of_range", exc.message, 422) from None
+    except SwapCapExceededError:
+        raise _amount_out_of_range(settings) from None
 
     validator = OracleBoundsValidator(
         min_sources=settings.swap_oracle_min_sources,
@@ -955,10 +1021,8 @@ async def create_quote(
         deposit_sompi = kas_to_sompi_ceil(raw_kas)
         deposit_kas = sompi_to_kas(deposit_sompi)
         if deposit_kas < MOCK_MIN_KAS:
-            raise InvoiceSwapError(
-                "amount_out_of_range",
-                f"Quoted KAS amount is below the minimum of {MOCK_MIN_KAS} KAS.",
-                422,
+            raise _amount_out_of_range(
+                settings, "Quoted KAS amount is below the minimum.", min_deposit_kas=MOCK_MIN_KAS
             )
         partner_quote = PartnerQuoteResult(
             provider="mock",
@@ -973,7 +1037,12 @@ async def create_quote(
         partner_quote = await client.get_quote(rail=rail, output_amount=Decimal(amount_decimal))
         deposit_kas = sompi_to_kas(partner_quote.deposit_amount_sompi)
         if deposit_kas < partner_quote.min_amount_kas or deposit_kas > partner_quote.max_amount_kas:
-            raise InvoiceSwapError("amount_out_of_range", "Amount is outside the supported swap range.", 422)
+            raise _amount_out_of_range(
+                settings,
+                "Amount is outside the supported swap range.",
+                min_deposit_kas=partner_quote.min_amount_kas,
+                max_deposit_kas=partner_quote.max_amount_kas,
+            )
 
     computed_spread, _ = spread_bps(
         validated_oracle.kas_usd_rate,
@@ -1187,7 +1256,9 @@ async def create_payment(
             now=current,
         )
     except SwapCapExceededError as exc:
-        raise InvoiceSwapError("amount_out_of_range", exc.message, 422) from None
+        if Decimal(quote.amount_usd) > settings.swap_beta_max_checkout_usd:
+            raise _amount_out_of_range(settings) from None
+        raise _amount_out_of_range(settings, exc.message, daily=True) from None
 
     rail = StablecoinRail(quote.rail)
     if quote.simulated:

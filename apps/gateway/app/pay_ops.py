@@ -322,6 +322,28 @@ async def _refund_completion_rate(request: Request, refund_id: str) -> Decimal |
         return None
 
 
+def order_filing_fields(order: PayOrder) -> dict[str, str | None]:
+    """Stored sale filing values shared by merchant JSON responses and CSV exports."""
+    return {
+        "filing_currency": order.filing_currency,
+        "kas_filing_rate_at_sale": (
+            None if order.kas_filing_rate_at_sale is None else format(Decimal(order.kas_filing_rate_at_sale), ".8f")
+        ),
+    }
+
+
+def refund_filing_fields(refund: PayRefund, order: PayOrder) -> dict[str, str | None]:
+    """Stored refund filing values shared by merchant JSON responses and CSV exports."""
+    return {
+        "filing_currency": order.filing_currency,
+        "kas_filing_rate_at_refund": (
+            None
+            if refund.kas_filing_rate_at_refund is None or refund.status != PAY_REFUND_COMPLETED
+            else format(Decimal(refund.kas_filing_rate_at_refund), ".8f")
+        ),
+    }
+
+
 def refund_payload(refund: PayRefund, order: PayOrder) -> dict[str, Any]:
     return {
         "refund_id": refund.refund_id,
@@ -345,6 +367,7 @@ def refund_payload(refund: PayRefund, order: PayOrder) -> dict[str, Any]:
         "created_at": _iso(refund.created_at),
         "completed_at": _iso(refund.completed_at),
         **refund_day_fields(refund),
+        **refund_filing_fields(refund, order),
     }
 
 
@@ -469,6 +492,7 @@ def order_payload(
         else None
     )
     payload["keys_url"] = keys_verification_url()
+    payload.update(order_filing_fields(order))
     if refunds is not None:
         payload["refunds"] = [refund_payload(refund, order) for refund in refunds]
     return payload
@@ -1546,6 +1570,7 @@ def csv_row(order: PayOrder, refunds: Sequence[PayRefund], settlement: Stablecoi
     hashes = ";".join(r.tx_hash for r in refunds if r.status == PAY_REFUND_COMPLETED and r.tx_hash)
     three = three_hash_fields(order, settlement)
     bookkeeping = bookkeeping_fields(order, settlement)
+    filing = order_filing_fields(order)
     if settlement is None and bookkeeping["settled_amount"] is not None:
         bookkeeping["settled_amount"] = _csv_kas(order.net_settlement_sompi)
     values: list[object] = [
@@ -1587,8 +1612,8 @@ def csv_row(order: PayOrder, refunds: Sequence[PayRefund], settlement: Stablecoi
         None,
         None,
         None,
-        order.filing_currency,
-        None if order.kas_filing_rate_at_sale is None else format(Decimal(order.kas_filing_rate_at_sale), ".8f"),
+        filing["filing_currency"],
+        filing["kas_filing_rate_at_sale"],
         None,
     ]
     return [csv_safe(value) for value in values]
@@ -1620,12 +1645,7 @@ def csv_refund_row(order: PayOrder, refund: PayRefund) -> list[str]:
         "refund_asset": refund.asset,
         "refund_asset_amount": _csv_refund_asset_amount(refund),
         **refund_day_fields(refund),
-        "filing_currency": order.filing_currency,
-        "kas_filing_rate_at_refund": (
-            None
-            if refund.kas_filing_rate_at_refund is None or refund.status != PAY_REFUND_COMPLETED
-            else format(Decimal(refund.kas_filing_rate_at_refund), ".8f")
-        ),
+        **refund_filing_fields(refund, order),
     }
     return [csv_safe(values.get(column)) for column in CSV_COLUMNS]
 

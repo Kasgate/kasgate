@@ -42,10 +42,19 @@ export default function PayAnyInvoiceDocsPage() {
       </ul>
       <p className="mt-3 text-sm text-zinc-400">The page offers only the rails the payment service lists. Invoices that need a memo, a destination tag or a contract call are not supported.</p>
 
+      <h2 className="mt-10 text-xl font-medium text-zinc-100">Payment limits</h2>
+      <ul className="mt-3 list-disc space-y-2 pl-5 text-sm text-zinc-400">
+        <li>The invoice amount must be greater than $0.</li>
+        <li>The maximum invoice amount is $250 per payment.</li>
+        <li>Simulated payments on Testnet 10 require a deposit of at least 5 KAS. For live payments, the minimum and maximum KAS deposit depend on the swap quote.</li>
+        <li>USDC and USDT are counted as one USD per token. If an amount is outside these limits, the error response states the active limits.</li>
+        <li>The payment form reads the current limits from the public configuration at <code>GET /v1/invoice-swaps/config</code>.</li>
+      </ul>
+
       <h2 className="mt-10 text-xl font-medium text-zinc-100">How to pay</h2>
       <ol className="mt-3 list-decimal space-y-2 pl-5 text-sm text-zinc-400">
         <li>Enter the store address, the amount, the chain and asset, when the invoice expires, and your KAS refund address. You can also paste an invoice link.</li>
-        <li>Review the quote: the full store address, the exact amount the store receives, the KAS amount and the Swap Spread.</li>
+        <li>Review the quote: the full store address, the exact amount the store receives, the KAS amount and the Swap spread.</li>
         <li>Confirm, then send the exact KAS amount to the payment address shown, by QR code or by copying the address.</li>
         <li>Follow the status on the same page. When the store is paid, the store payment transaction is shown for you to share with the store.</li>
       </ol>
@@ -61,7 +70,7 @@ export default function PayAnyInvoiceDocsPage() {
       <h2 className="mt-10 text-xl font-medium text-zinc-100">Fees</h2>
       <ul className="mt-3 list-disc space-y-2 pl-5 text-sm text-zinc-400">
         <li>The quoted amount includes our swap partner&apos;s conversion and network costs.</li>
-        <li>The Swap Spread is shown as an included cost, as described on the <Link href="/legal/fees" className="text-kas-400 hover:underline">fee disclosure</Link>. KasGate keeps no part of it.</li>
+        <li>The Swap spread is shown as an included cost, as described on the <Link href="/legal/fees" className="text-kas-400 hover:underline">fee disclosure</Link>. KasGate keeps no part of it.</li>
         <li>KasGate adds no fee to this payment.</li>
         <li>Your wallet pays the Kaspa network fee separately, at cost.</li>
       </ul>
