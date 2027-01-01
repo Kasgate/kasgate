@@ -10,6 +10,7 @@ import {
   DESKTOP_NAV_BEFORE,
   DEVELOPERS_NAV,
   NETWORK_SWITCH_LABEL,
+  KASRELAY_NAV,
   PRIMARY_NAV,
   SIGN_IN_NAV,
 } from "@/lib/site-nav";
@@ -136,7 +137,7 @@ export function DesktopNav() {
           <ChevronDown className={"h-4 w-4 transition " + (open ? "rotate-180" : "")} aria-hidden />
         </button>
         {open ? (
-          <div id={menuId} className="absolute left-0 top-full z-40 mt-2 w-64 rounded-lg border border-zinc-800 bg-zinc-950 p-1.5 shadow-2xl" data-developers-menu="">
+          <div id={menuId} className="absolute left-0 top-full z-40 mt-2 w-80 rounded-lg border border-zinc-800 bg-zinc-950 p-1.5 shadow-2xl" data-developers-menu="">
             <ul>
               {DEVELOPERS_NAV.map((item) => (
                 <li key={item.href}>
@@ -146,6 +147,7 @@ export function DesktopNav() {
                     className={"block rounded-md px-3 py-2 hover:bg-zinc-800/70 hover:text-zinc-100 " + (isActive(pathname, item.href) ? "text-zinc-100" : "text-zinc-300")}
                   >
                     {item.label}
+                    {item.description ? <span className="mt-0.5 block text-xs font-normal text-zinc-400">{item.description}</span> : null}
                   </Link>
                 </li>
               ))}
@@ -212,6 +214,17 @@ export function MobileNav() {
                   >
                     {item.label}
                   </Link>
+                  {item.href === "/developers" ? (
+                    <Link
+                      href={KASRELAY_NAV.href}
+                      aria-current={isActive(pathname, KASRELAY_NAV.href) ? "page" : undefined}
+                      className="ml-3 mt-1 flex min-h-[44px] flex-col justify-center rounded-md border-l-2 border-kas-400/50 px-3 py-2 text-sm text-zinc-300 hover:bg-zinc-800/70"
+                      data-mobile-kasrelay=""
+                    >
+                      <span className="font-medium">{KASRELAY_NAV.label}</span>
+                      <span className="mt-0.5 text-xs text-zinc-400">{KASRELAY_NAV.description}</span>
+                    </Link>
+                  ) : null}
                 </li>
               ))}
             </ul>

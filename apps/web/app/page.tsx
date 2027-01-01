@@ -1,4 +1,4 @@
-import { ArrowRight, BadgePercent, CalendarCheck, Globe, HandCoins, Link2, QrCode, Send, ShoppingBag, UserPlus, Wallet, Zap } from "lucide-react";
+import { Server, ArrowRight, BadgePercent, CalendarCheck, Globe, HandCoins, Link2, QrCode, Send, ShoppingBag, UserPlus, Wallet, Zap } from "lucide-react";
 import Link from "next/link";
 import { JsonLd } from "@/components/json-ld";
 import { PoweredByKaspa } from "@/components/powered-by-kaspa";
@@ -151,6 +151,14 @@ export default async function LandingPage() {
           <article data-path-card="api" className="card flex min-w-0 flex-col border-zinc-700/80 p-5 sm:p-7">
             <h3 className="text-xl font-semibold text-zinc-50">For developers and AI agents</h3>
             <p className="mt-2 flex-1 text-sm leading-relaxed text-zinc-400">Integrate payments into your app, connect an AI agent, or earn money by selling access to your API.</p>
+            <Link href="/docs/kasrelay" className="mt-4 flex min-w-0 items-center gap-3 rounded-xl border border-[#cfe0d2] bg-white p-4 hover:border-[#72b9a8]" data-home-kasrelay="">
+              <span className="retail-icon"><Server aria-hidden="true" /></span>
+              <span className="min-w-0 flex-1">
+                <span className="block font-semibold text-zinc-50">KasRelay</span>
+                <span className="mt-1 block text-sm text-zinc-400">Reliable Kaspa node access for your apps and agents</span>
+              </span>
+              <ArrowRight className="h-4 w-4 flex-none" aria-hidden="true" />
+            </Link>
             <div className="mt-5 flex flex-wrap items-center gap-2.5">
               <Link href="/developers" className="btn-secondary min-h-[44px] px-4 py-2 text-sm">
                 Explore developer tools

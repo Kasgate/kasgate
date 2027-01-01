@@ -1,4 +1,4 @@
-import { Activity, ArrowRight, Bot, ChevronDown, ExternalLink, FileSpreadsheet, Gauge, Hexagon, Layers, Lock, ShieldCheck, Terminal, Wallet, Zap } from "lucide-react";
+import { Activity, Server, ArrowRight, Bot, ChevronDown, ExternalLink, FileSpreadsheet, Gauge, Hexagon, Layers, Lock, ShieldCheck, Terminal, Wallet, Zap } from "lucide-react";
 import Link from "next/link";
 import { AiAgentsDiscovery } from "@/components/ai-agents-discovery";
 import { CodeBlock } from "@/components/code-block";
@@ -107,6 +107,22 @@ export default async function DevelopersPage() {
           </div>
           <div className="mt-4 flex justify-center sm:mt-6">
             <PoweredByKaspa />
+          </div>
+        </section>
+
+        <section id="kasrelay" className="mx-auto max-w-6xl scroll-mt-20 px-4 pb-8 sm:pb-10" aria-labelledby="kasrelay-heading" data-developers-kasrelay="">
+          <div className="card flex min-w-0 flex-col gap-5 border-[#72b9a8]/45 bg-[#17302a] p-6 sm:p-8 md:flex-row md:items-center md:justify-between">
+            <div className="flex min-w-0 flex-col gap-4 sm:flex-row sm:items-center">
+              <span className="inline-flex h-12 w-12 flex-none items-center justify-center rounded-2xl bg-[#29483d] text-kas-300">
+                <Server className="h-6 w-6" aria-hidden="true" />
+              </span>
+              <div className="min-w-0">
+                <p className="text-sm font-medium text-kas-300">KasRelay</p>
+                <h2 id="kasrelay-heading" className="mt-1 text-xl font-semibold text-zinc-50 sm:text-2xl">Reliable Kaspa node access for your apps and agents</h2>
+                <p className="mt-2 max-w-2xl text-sm leading-relaxed text-zinc-300">Connect your app or AI agent to the Kaspa network. Read the guide to get started.</p>
+              </div>
+            </div>
+            <Link href="/docs/kasrelay" className="btn-primary min-h-[44px] flex-none px-5 py-3 text-center">Explore KasRelay</Link>
           </div>
         </section>
 
