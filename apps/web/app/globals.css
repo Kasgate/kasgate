@@ -638,6 +638,62 @@ html[data-beta-banner-dismissed] .beta-banner {
   color: #ffffff;
 }
 
+
+/* Marketing hero and top sections: animated Kaspa blockDAG background. */
+.blockdag-page {
+  position: relative;
+  isolation: isolate;
+  overflow: clip;
+}
+.blockdag-bg {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: min(100svh, 920px);
+  z-index: -1;
+  overflow: clip;
+  pointer-events: none;
+  user-select: none;
+  -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 72%, transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 0%, #000 72%, transparent 100%);
+}
+.blockdag-bg canvas {
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 32px, #000 calc(100% - 32px), transparent);
+  mask-image: linear-gradient(to right, transparent, #000 32px, #000 calc(100% - 32px), transparent);
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+@media (min-width: 640px) {
+  .blockdag-bg canvas {
+    -webkit-mask-image: linear-gradient(to right, transparent, #000 80px, #000 calc(100% - 80px), transparent);
+    mask-image: linear-gradient(to right, transparent, #000 80px, #000 calc(100% - 80px), transparent);
+  }
+}
+.blockdag-page .retail-hero-copy,
+.blockdag-page .blockdag-hero-copy {
+  position: relative;
+  z-index: 1;
+}
+.blockdag-page .retail-hero-copy::before,
+.blockdag-page .blockdag-hero-copy::before {
+  content: "";
+  position: absolute;
+  inset: -1.5rem -1rem;
+  z-index: -1;
+  pointer-events: none;
+  border-radius: 2rem;
+  background: radial-gradient(
+    ellipse 78% 72% at 50% 48%,
+    rgba(250, 247, 240, 0.88) 0%,
+    rgba(250, 247, 240, 0.68) 48%,
+    rgba(250, 247, 240, 0.25) 74%,
+    transparent 92%
+  );
+}
+
+
 @media print {
   .buyer-tax-receipt [data-testid="receipt-refunds"] li {
     background: #ffffff !important;

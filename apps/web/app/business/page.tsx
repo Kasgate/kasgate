@@ -1,5 +1,6 @@
 import { Link2, QrCode, Send, ShoppingBag, Store, UserPlus, Wallet } from "lucide-react";
 import Link from "next/link";
+import { BlockDagBackground } from "@/components/blockdag-background";
 import { PayoutHelpLinks } from "@/components/payout-help-links";
 import { PoweredByKaspa } from "@/components/powered-by-kaspa";
 import { pageMetadata } from "@/lib/seo";
@@ -19,8 +20,8 @@ const WAYS = [
 
 export default function BusinessPage() {
   return (
-    <div className="retail-page"><div className="mx-auto min-w-0 max-w-6xl px-4 py-10 sm:py-14">
-      <section className="retail-intro mx-auto max-w-3xl rounded-3xl px-2 py-6 text-center sm:px-8 sm:py-10">
+    <div className="retail-page blockdag-page"><BlockDagBackground /><div className="mx-auto min-w-0 max-w-6xl px-4 py-10 sm:py-14">
+      <section className="retail-intro blockdag-hero-copy mx-auto max-w-3xl rounded-3xl px-2 py-6 text-center sm:px-8 sm:py-10">
         <p className="text-sm font-medium text-kas-300">For businesses · Customers pay with Kaspa</p>
         <h1 className="mt-3 text-3xl font-bold tracking-tight text-zinc-50 sm:text-5xl">Simple payments for your business</h1>
         <p className="mt-4 text-base leading-relaxed text-zinc-400 sm:text-lg">

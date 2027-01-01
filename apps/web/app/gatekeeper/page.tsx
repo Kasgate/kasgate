@@ -2,6 +2,7 @@ import { Activity, ArrowRight, Bot, Compass, Cpu, Radio, ShieldCheck, Terminal }
 import type { Metadata } from "next";
 import { networkSample } from "@/lib/network-copy";
 import Link from "next/link";
+import { BlockDagBackground } from "@/components/blockdag-background";
 import { KasGateMark } from "@/components/kasgate-mark";
 import { CodeBlock } from "@/components/code-block";
 import { GateKeeperHealthPanel } from "@/components/gatekeeper-health-panel";
@@ -148,9 +149,11 @@ async with KasGateClient(PRIVATE_KEY_HEX) as client:
 }`;
 
   return (
-    <div className="mx-auto max-w-6xl px-4 py-10 sm:py-14">
+    <div className="blockdag-page">
+      <BlockDagBackground />
+      <div className="mx-auto max-w-6xl px-4 py-10 sm:py-14">
       <JsonLd data={softwareApplicationJsonLd("gatekeeper")} />
-      <section className="max-w-3xl">
+      <section className="blockdag-hero-copy max-w-3xl">
         <div className="flex flex-wrap items-center gap-2">
           {IS_TESTNET ? (
             <span className="badge border-amber-700 bg-amber-950/60 font-mono text-amber-200">
@@ -310,6 +313,7 @@ async with KasGateClient(PRIVATE_KEY_HEX) as client:
           </Link>
         </div>
       </section>
+      </div>
     </div>
   );
 }

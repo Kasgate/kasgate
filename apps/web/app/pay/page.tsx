@@ -1,6 +1,7 @@
 import { ArrowRight, BadgeCheck, Coins, CreditCard, Layers, ShieldCheck } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
+import { BlockDagBackground } from "@/components/blockdag-background";
 import { PayoutHelpLinks } from "@/components/payout-help-links";
 import { PoweredByKaspa } from "@/components/powered-by-kaspa";
 import { CheckoutPreviewTrigger } from "@/components/checkout-preview-modal";
@@ -99,7 +100,9 @@ export default async function KasGatePayPage() {
   const signedIn = (await readSessionToken()) !== null;
   const merchantHref = merchantCtaHref(signedIn, "/dashboard#dash-pay");
   return (
-    <div className="retail-subtle mx-auto max-w-6xl px-4 py-12">
+    <div className="retail-subtle blockdag-page">
+      <BlockDagBackground />
+      <div className="mx-auto max-w-6xl px-4 py-12">
       <JsonLd data={softwareApplicationJsonLd("pay")} />
       <div className="flex flex-wrap items-center gap-2">
         {IS_TESTNET ? (
@@ -201,6 +204,7 @@ export default async function KasGatePayPage() {
       ) : (
         <MainnetIntegration />
       )}
+      </div>
     </div>
   );
 }
