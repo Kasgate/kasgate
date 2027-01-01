@@ -1,4 +1,4 @@
-import { Activity, ArrowRight, Bot, ChevronDown, ExternalLink, FileSpreadsheet, Gauge, Hexagon, Layers, Lock, ShieldCheck, Terminal, Wallet, Zap } from "lucide-react";
+import { Activity, Server, ArrowRight, Bot, ChevronDown, ExternalLink, FileSpreadsheet, Gauge, Hexagon, Layers, Lock, ShieldCheck, Terminal, Wallet, Zap } from "lucide-react";
 import Link from "next/link";
 import { AiAgentsDiscovery } from "@/components/ai-agents-discovery";
 import { CodeBlock } from "@/components/code-block";
@@ -7,6 +7,7 @@ import { HowItWorksSwitcher } from "@/components/how-it-works-switcher";
 import { JsonLd } from "@/components/json-ld";
 import { McpOneLineSetup } from "@/components/mcp-one-line-setup";
 import { PoweredByKaspa } from "@/components/powered-by-kaspa";
+import { NetworkSwitchLink } from "@/components/mobile-nav";
 import { NetworkPill } from "@/components/site-chrome";
 import { TrustGuarantees } from "@/components/trust-guarantees";
 import { TryItNow } from "@/components/try-it-now";
@@ -57,7 +58,7 @@ const PRODUCTS = [
 ] as const;
 
 const FEATURES = [
-  { icon: Zap, title: "60 second, zero code onboarding", body: "Paste your upstream API URL, set a price in KAS, get a live proxy URL. Your API stays untouched." },
+  { icon: Zap, title: "60 second, zero code onboarding", body: "Add your API URL, set a price in KAS, and get a paid link to share with customers. Your API stays as it is." },
   { icon: Lock, title: "Non custodial by design", body: "Each paid call is one Kaspa transaction: your share straight to your address, the 1.0% platform fee to the treasury. We never hold your funds." },
   { icon: Bot, title: "Built for agents", body: "x402 style HTTP 402 handshake plus a public directory and machine readable manifest that agents can crawl." },
   { icon: FileSpreadsheet, title: "Tax ready ledger", body: "Every settlement records KAS and the USD value at settlement. Export a CSV for your accountant in one click." },
@@ -78,11 +79,14 @@ export default async function DevelopersPage() {
     : GATEWAY_PUBLIC_URL;
 
   return (
-    <div>
+    <div className="retail-subtle">
       <JsonLd data={[organizationJsonLd(), webSiteJsonLd()]} />
       <div className="hero-glow">
         <section className="mx-auto max-w-6xl px-4 pb-8 pt-10 text-center sm:pb-10 sm:pt-14">
-          <NetworkPill />
+<div className="flex flex-wrap items-center justify-center gap-2">
+            <NetworkPill />
+            <NetworkSwitchLink />
+          </div>
           <p className="mt-4 text-sm font-medium text-kas-300">The Payment Layer for Humans and AI</p>
           <h1 className="mx-auto mt-3 max-w-4xl text-3xl font-bold tracking-tight text-zinc-50 sm:text-6xl">
             For developers and AI agents
@@ -103,6 +107,22 @@ export default async function DevelopersPage() {
           </div>
           <div className="mt-4 flex justify-center sm:mt-6">
             <PoweredByKaspa />
+          </div>
+        </section>
+
+        <section id="kasrelay" className="mx-auto max-w-6xl scroll-mt-20 px-4 pb-8 sm:pb-10" aria-labelledby="kasrelay-heading" data-developers-kasrelay="">
+          <div className="card flex min-w-0 flex-col gap-5 border-[#72b9a8]/45 bg-[#17302a] p-6 sm:p-8 md:flex-row md:items-center md:justify-between">
+            <div className="flex min-w-0 flex-col gap-4 sm:flex-row sm:items-center">
+              <span className="inline-flex h-12 w-12 flex-none items-center justify-center rounded-2xl bg-[#29483d] text-kas-300">
+                <Server className="h-6 w-6" aria-hidden="true" />
+              </span>
+              <div className="min-w-0">
+                <p className="text-sm font-medium text-kas-300">KasRelay</p>
+                <h2 id="kasrelay-heading" className="mt-1 text-xl font-semibold text-zinc-50 sm:text-2xl">Reliable Kaspa node access for your apps and agents</h2>
+                <p className="mt-2 max-w-2xl text-sm leading-relaxed text-zinc-300">Connect your app or AI agent to the Kaspa network. Read the guide to get started.</p>
+              </div>
+            </div>
+            <Link href="/docs/kasrelay" className="btn-primary min-h-[44px] flex-none px-5 py-3 text-center">Explore KasRelay</Link>
           </div>
         </section>
 

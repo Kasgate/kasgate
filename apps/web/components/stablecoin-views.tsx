@@ -88,7 +88,7 @@ export function TwoOutputBreakdownView({
         ) : null}
         <div className="flex flex-wrap justify-between gap-2" data-fee-line="kasgate_fee">
           <dt className="text-zinc-400">KasGate fee</dt>
-          <dd className="font-mono text-zinc-200">{noFee ? "0 KAS (0% on-chain)" : breakdown.protocolFeeKas + " KAS"}</dd>
+          <dd className="font-mono text-zinc-200">{noFee ? "0 KAS (0% on each payment)" : breakdown.protocolFeeKas + " KAS"}</dd>
         </div>
         <div className="flex flex-wrap justify-between gap-2" data-fee-line="network_fee">
           <dt className="text-zinc-400">Kaspa network fee</dt>

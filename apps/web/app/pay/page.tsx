@@ -1,6 +1,7 @@
 import { ArrowRight, BadgeCheck, Coins, CreditCard, Layers, ShieldCheck } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
+import { PoweredByKaspa } from "@/components/powered-by-kaspa";
 import { CheckoutPreviewTrigger } from "@/components/checkout-preview-modal";
 import { CodeBlock } from "@/components/code-block";
 import { KasGateMark } from "@/components/kasgate-mark";
@@ -95,7 +96,7 @@ export default async function KasGatePayPage() {
   const signedIn = (await readSessionToken()) !== null;
   const merchantHref = merchantCtaHref(signedIn, "/dashboard#dash-pay");
   return (
-    <div className="mx-auto max-w-6xl px-4 py-12">
+    <div className="retail-subtle mx-auto max-w-6xl px-4 py-12">
       <JsonLd data={softwareApplicationJsonLd("pay")} />
       <div className="flex flex-wrap items-center gap-2">
         {IS_TESTNET ? (
@@ -105,6 +106,7 @@ export default async function KasGatePayPage() {
         )}
         <span className="badge border-zinc-700 bg-zinc-900 font-mono text-zinc-400">auto.js v1.0.0</span>
       </div>
+      <p className="mt-4 text-sm font-medium text-kas-300">The Payment Layer for Humans and AI</p>
       <div className="mt-4 flex items-center gap-3 sm:gap-4" data-product-brand="">
         <KasGateMark className="h-10 w-auto flex-none sm:h-14" />
         <h1 className="min-w-0 text-3xl font-bold tracking-tight text-zinc-50 sm:text-5xl">
@@ -133,6 +135,9 @@ export default async function KasGatePayPage() {
         </Link>
       </div>
 
+      <div className="mt-5 flex justify-center sm:mt-8" data-hero-powered-by="">
+        <PoweredByKaspa />
+      </div>
       <p className="mt-3 text-sm text-zinc-400" data-pay-seller-faq="">
         New to KasGate?{" "}
         <Link href="/docs/pay#seller-faq" className="text-kas-400 hover:text-kas-300">
@@ -143,7 +148,7 @@ export default async function KasGatePayPage() {
 
       <PaySuiteHighlights className="mt-8 rounded-xl border border-zinc-800 bg-zinc-950/40 p-4 sm:p-5" merchantHref={merchantHref} />
 
-      <PaySurfaces className="mt-6" merchantHref={merchantHref} />
+      <PaySurfaces className="retail-page mt-6" merchantHref={merchantHref} />
 
       <ul className="mt-10 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         {POINTS.map(({ icon: Icon, title, body }) => (

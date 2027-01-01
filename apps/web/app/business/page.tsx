@@ -1,3 +1,4 @@
+import { Link2, QrCode, Send, ShoppingBag, Store, UserPlus, Wallet } from "lucide-react";
 import Link from "next/link";
 import { PoweredByKaspa } from "@/components/powered-by-kaspa";
 import { pageMetadata } from "@/lib/seo";
@@ -9,16 +10,16 @@ export const metadata = pageMetadata({
 });
 
 const WAYS = [
-  { title: "Payment links", body: "Create a link with your price in your local currency and share it wherever you talk to customers." },
-  { title: "QR codes at your counter", body: "Show a QR code in your shop, café or market stall. Your customer scans it, sees the price in your local currency, and pays in seconds." },
-  { title: "Shopify", body: "Add KasGate payments to your Shopify store so customers can check out with you.", href: "/docs/shopify", cta: "Set up Shopify" },
-  { title: "WooCommerce", body: "Install the KasGate plugin for WooCommerce to get paid through your existing online shop.", href: "/docs/woocommerce", cta: "Set up WooCommerce" },
+  { icon: Link2, title: "Payment links", body: "Create a link with your price in your local currency and share it wherever you talk to customers." },
+  { icon: QrCode, title: "QR codes at your counter", body: "Show a QR code in your shop, café or market stall. Your customer scans it, sees the price in your local currency, and pays in seconds." },
+  { icon: ShoppingBag, title: "Shopify", body: "Add KasGate payments to your Shopify store so customers can check out with you.", href: "/docs/shopify", cta: "Set up Shopify" },
+  { icon: Store, title: "WooCommerce", body: "Install the KasGate plugin for WooCommerce to get paid through your existing online shop.", href: "/docs/woocommerce", cta: "Set up WooCommerce" },
 ];
 
 export default function BusinessPage() {
   return (
-    <div className="mx-auto min-w-0 max-w-6xl px-4 py-10 sm:py-14">
-      <section className="mx-auto max-w-3xl text-center">
+    <div className="retail-page"><div className="mx-auto min-w-0 max-w-6xl px-4 py-10 sm:py-14">
+      <section className="retail-intro mx-auto max-w-3xl rounded-3xl px-2 py-6 text-center sm:px-8 sm:py-10">
         <p className="text-sm font-medium text-kas-300">For businesses</p>
         <h1 className="mt-3 text-3xl font-bold tracking-tight text-zinc-50 sm:text-5xl">Simple payments for your business</h1>
         <p className="mt-4 text-base leading-relaxed text-zinc-400 sm:text-lg">
@@ -35,6 +36,7 @@ export default function BusinessPage() {
         <div className="grid gap-5 sm:grid-cols-2">
           {WAYS.map((w) => (
             <article key={w.title} className="card flex min-w-0 flex-col p-6">
+              <div className="mb-4"><span className="retail-icon"><w.icon aria-hidden="true" /></span></div>
               <h3 className="text-lg font-semibold text-zinc-50">{w.title}</h3>
               <p className="mt-2 flex-1 text-sm leading-relaxed text-zinc-400">{w.body}</p>
               {w.href ? (
@@ -49,14 +51,17 @@ export default function BusinessPage() {
         <h2 id="business-start" className="mb-6 text-2xl font-semibold text-zinc-100">Getting started is easy</h2>
         <ol className="grid gap-5 md:grid-cols-3">
           <li className="card min-w-0 p-6">
+            <div className="mb-4"><span className="retail-icon"><UserPlus aria-hidden="true" /></span></div>
             <h3 className="text-lg font-semibold text-zinc-50">1. Sign up with email</h3>
             <p className="mt-2 text-sm leading-relaxed text-zinc-400">Create your account and tell us about your business.</p>
           </li>
           <li className="card min-w-0 p-6">
+            <div className="mb-4"><span className="retail-icon"><Wallet aria-hidden="true" /></span></div>
             <h3 className="text-lg font-semibold text-zinc-50">2. Choose where your money goes</h3>
             <p className="mt-2 text-sm leading-relaxed text-zinc-400">Follow the setup guide. Customers pay with Kaspa, and your money goes directly to you.</p>
           </li>
           <li className="card min-w-0 p-6">
+            <div className="mb-4"><span className="retail-icon"><Send aria-hidden="true" /></span></div>
             <h3 className="text-lg font-semibold text-zinc-50">3. Start getting paid</h3>
             <p className="mt-2 text-sm leading-relaxed text-zinc-400">Share a payment link or connect your store, then track your sales in your dashboard.</p>
           </li>
@@ -81,6 +86,6 @@ export default function BusinessPage() {
         <p className="mt-8 text-sm font-medium text-kas-300">The Payment Layer for Humans and AI</p>
         <div className="mt-3 flex justify-center"><PoweredByKaspa /></div>
       </section>
-    </div>
+    </div></div>
   );
 }

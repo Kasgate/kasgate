@@ -4,7 +4,10 @@ import { IS_TESTNET } from "./config";
 export interface NavLink {
   href: string;
   label: string;
+  description?: string;
 }
+
+export const KASRELAY_NAV: NavLink = { href: "/docs/kasrelay", label: "KasRelay", description: "Reliable Kaspa node access for your apps and agents" };
 
 export const COUNTERPART_ORIGIN = IS_TESTNET ? "https://kasgate.app" : "https://testnet.kasgate.app";
 export const NETWORK_SWITCH_LABEL = IS_TESTNET ? "Mainnet" : "Testnet sandbox";
@@ -33,6 +36,7 @@ export const DESKTOP_NAV_BEFORE: readonly NavLink[] = [
 ];
 const DEVELOPERS_NAV_ALL: readonly NavLink[] = [
   { href: "/developers", label: "Developer overview" },
+  KASRELAY_NAV,
   { href: "/sell", label: "Sell your API" },
   { href: "/gatekeeper", label: "GateKeeper" },
   { href: "/directory", label: "API Directory" },

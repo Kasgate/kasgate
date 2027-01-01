@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { PoweredByKaspa } from "@/components/powered-by-kaspa";
 import { MerchantsShowcaseExplorer } from "@/components/merchants-showcase-explorer";
 import { gatewayRequest } from "@/lib/server/gateway";
 import { readSessionToken } from "@/lib/server/session";
@@ -22,9 +23,10 @@ export default async function MerchantsPage() {
   const listStoreHref = merchantCtaHref((await readSessionToken()) !== null, SHOWCASE_DASHBOARD_PATH);
 
   return (
-    <div className="mx-auto min-w-0 max-w-6xl px-4 py-10" data-merchants-page="">
+    <div className="retail-page"><div className="mx-auto min-w-0 max-w-6xl px-4 py-10" data-merchants-page="">
       <div className="mb-8 flex flex-wrap items-end justify-between gap-3">
         <div className="min-w-0">
+          <p className="mb-3 text-sm font-medium text-kas-300">The Payment Layer for Humans and AI</p>
           <h1 className="text-2xl font-semibold text-zinc-100 sm:text-3xl">Merchants Accepting KasGate</h1>
           <p className="mt-2 max-w-2xl text-sm leading-relaxed text-zinc-400">
             Stores that chose to be listed here and accept payments with KasGate. Listing is opt in, and every merchant is reviewed before it appears.
@@ -42,7 +44,10 @@ export default async function MerchantsPage() {
         </Link>
       </div>
 
-      {initial.merchants.length > 0 ? (
+      <div className="mt-5 mb-8 flex justify-center sm:mt-8" data-hero-powered-by="">
+        <PoweredByKaspa />
+      </div>
+      {initial.total > 0 ? (
         <MerchantsShowcaseExplorer initial={initial} listStoreHref={listStoreHref} />
       ) : (
         <section className="card min-w-0 p-6 text-center sm:p-8" data-merchants-invite="">
@@ -55,6 +60,6 @@ export default async function MerchantsPage() {
           </Link>
         </section>
       )}
-    </div>
+    </div></div>
   );
 }

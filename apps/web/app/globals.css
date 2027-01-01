@@ -112,6 +112,350 @@ html[data-beta-banner-dismissed] .beta-banner {
 }
 
 /* Printed or saved PDF receipts: refund txid links print as dark, underlined text with strong contrast. */
+
+/* Warm retail styling for marketing pages. */
+body:has(.retail-page:not([data-pay-surfaces])) {
+  background-color: #faf7f0;
+  background-image: none;
+}
+
+.retail-page {
+  width: 100%;
+  min-width: 0;
+  background-color: #faf7f0;
+  color: #253a34;
+}
+
+.retail-page .hero-glow,
+.retail-intro {
+  background-image:
+    radial-gradient(ellipse 55% 70% at 85% 40%, rgba(174, 215, 190, 0.55), transparent 75%),
+    radial-gradient(ellipse 45% 55% at 5% 0%, rgba(246, 226, 194, 0.65), transparent 75%);
+}
+
+.retail-page :is(h1, h2, h3, [class*="text-zinc-50"], [class*="text-zinc-100"], [class*="text-zinc-200"], [class*="text-zinc-300"]) {
+  color: #183b32;
+}
+.retail-page :is([class*="text-zinc-400"], [class*="text-zinc-500"]) {
+  color: #4c5f57;
+}
+.retail-page :is([class*="text-kas-"], a:not(.btn)) {
+  color: #126c55;
+}
+.retail-page .btn-primary {
+  color: #ffffff;
+  background-color: #126c55;
+  border-radius: 0.8rem;
+  box-shadow: 0 5px 14px rgba(18, 108, 85, 0.16);
+}
+.retail-page .btn-primary:hover {
+  background-color: #0d5644;
+}
+.retail-page .btn-secondary {
+  color: #183b32;
+  background-color: #fffdf8;
+  border-color: #c9d5ca;
+  border-radius: 0.8rem;
+}
+.retail-page .btn-secondary:hover {
+  background-color: #eef4e9;
+}
+
+.retail-page .card,
+.retail-card {
+  background: #fffdf8;
+  border-color: #e0e5d9;
+  border-radius: 1.25rem;
+  box-shadow: 0 8px 28px rgba(45, 70, 53, 0.06);
+  backdrop-filter: none;
+}
+
+.retail-page [data-path-card="store"] {
+  background: #e6f1e6;
+  border-color: #bcd8c5;
+}
+.retail-page [data-path-card="api"] {
+  background: #f3ecdf;
+  border-color: #e5dac7;
+}
+
+.retail-page [data-powered-by-kaspa] > span:last-child {
+  color: #315448;
+}
+
+.retail-page section:is(#ways, #how-it-works, [aria-labelledby="business-start"], [aria-labelledby="ways-heading"]) {
+  border-radius: 1.75rem;
+  padding: 2rem 1rem;
+  background: #edf2e7;
+}
+
+.retail-page section:is(#how-it-works, [aria-labelledby="ways-heading"]) {
+  width: calc(100% - 2rem);
+  margin-bottom: 1.5rem;
+  padding-bottom: 2rem;
+}
+
+@media (min-width: 640px) {
+  .retail-page section:is(#ways, #how-it-works, [aria-labelledby="business-start"], [aria-labelledby="ways-heading"]) {
+    padding: 3rem 2rem;
+  }
+}
+
+.retail-icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 3rem;
+  height: 3rem;
+  border-radius: 0.9rem;
+  background: #dceee2;
+  color: #126c55;
+}
+.retail-icon svg {
+  width: 1.5rem;
+  height: 1.5rem;
+  color: #126c55;
+}
+.retail-page .retail-step {
+  color: #315f50;
+  background: transparent;
+}
+
+.retail-trust {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+  margin-bottom: 2.5rem;
+  padding: 1.25rem;
+  list-style: none;
+  border: 1px solid #dce5d8;
+  border-radius: 1.25rem;
+  background: #fffdf8;
+  box-shadow: 0 8px 24px rgba(45, 70, 53, 0.05);
+}
+.retail-trust li {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 0.6rem;
+  color: #23483b;
+  font-size: 0.875rem;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.retail-trust svg {
+  flex: none;
+  width: 1.25rem;
+  height: 1.25rem;
+  color: #126c55;
+}
+@media (min-width: 768px) {
+  .retail-trust {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    padding: 1.5rem 2rem;
+  }
+}
+
+.retail-hero {
+  display: grid;
+  gap: 2.5rem;
+  align-items: center;
+}
+.retail-hero > *,
+.retail-hero section {
+  min-width: 0;
+}
+.retail-product-visual {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  max-width: 34rem;
+  min-width: 0;
+  margin: 0 auto;
+  padding: 1.25rem 0.6rem;
+  border: 1px solid #d5e4d2;
+  border-radius: 2rem;
+  background: linear-gradient(145deg, #dcefe1 0%, #f0eadb 100%);
+}
+.retail-phone {
+  position: relative;
+  z-index: 1;
+  flex: 0 0 44%;
+  width: 44%;
+  min-width: 0;
+  padding: 0.3rem;
+  border: 1px solid #29483d;
+  border-radius: 1.6rem;
+  background: #19362c;
+  box-shadow: 0 18px 30px rgba(25, 54, 44, 0.2);
+}
+.retail-phone-bar {
+  display: flex;
+  justify-content: center;
+  padding: 0.3rem 0 0.4rem;
+}
+.retail-phone-bar span {
+  width: 2.5rem;
+  height: 0.25rem;
+  border-radius: 1rem;
+  background: #668174;
+}
+.retail-phone img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 0.3rem 0.3rem 1.2rem 1.2rem;
+}
+.retail-counter {
+  position: relative;
+  flex: 0 0 54%;
+  width: 54%;
+  min-width: 0;
+  margin-left: -0.6rem;
+  padding: 0.65rem 0.2rem 0.2rem;
+  overflow: hidden;
+  border-radius: 1rem;
+  background: #fff;
+  box-shadow: 0 12px 26px rgba(25, 54, 44, 0.12);
+  text-align: center;
+}
+.retail-counter p {
+  margin: 0 0.3rem;
+  color: #183b32;
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.3;
+}
+.retail-counter img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+@media (min-width: 1024px) {
+  .retail-page .retail-hero {
+    grid-template-columns: 1fr 1fr;
+    gap: 3rem;
+    max-width: 76rem;
+    padding-top: 4.5rem;
+    padding-bottom: 3.5rem;
+    text-align: left;
+  }
+  .retail-hero h1 {
+    font-size: 3.75rem;
+    line-height: 1.06;
+  }
+  .retail-hero-copy > div,
+  .retail-hero-copy p {
+    margin-left: 0;
+    margin-right: 0;
+  }
+  .retail-hero-copy > div {
+    justify-content: flex-start;
+  }
+  .retail-product-visual {
+    padding: 2rem 1.5rem;
+  }
+  .retail-counter p {
+    font-size: 0.875rem;
+  }
+}
+
+body:has(.retail-page:not([data-pay-surfaces])) > header {
+  background: rgba(250, 247, 240, 0.96);
+  border-color: #e2e5d9;
+}
+body:has(.retail-page:not([data-pay-surfaces])) > header :is(a:not(.btn-primary), nav button, [data-mobile-nav-toggle], [class*="text-zinc-"]) {
+  color: #294b3e;
+}
+body:has(.retail-page:not([data-pay-surfaces])) > header nav a:hover,
+body:has(.retail-page:not([data-pay-surfaces])) > header nav button:hover {
+  background: #e8efe3;
+  color: #123f31;
+}
+body:has(.retail-page:not([data-pay-surfaces])) > header .btn-primary {
+  background: #126c55;
+  color: #fff;
+}
+body:has(.retail-page:not([data-pay-surfaces])) > header [data-mobile-nav-panel],
+body:has(.retail-page:not([data-pay-surfaces])) > header [data-developers-menu] {
+  background: #fffdf8;
+  border-color: #dce4d7;
+}
+
+/* Subtle softening for the remaining marketing pages. */
+body:has(.retail-subtle) {
+  background-color: #14201e;
+  background-image: radial-gradient(ellipse 70% 35% at 50% 0%, rgba(114, 185, 168, 0.18), transparent 75%);
+}
+.retail-subtle > section,
+.retail-subtle > div.card {
+  border-radius: 1.25rem;
+}
+
+[data-pay-surfaces] {
+  padding: 1.5rem;
+  border-radius: 1.75rem;
+}
+
+[data-merchants-explorer] .input,
+[data-merchants-explorer] button[aria-pressed],
+[data-merchants-explorer] .badge,
+[data-merchants-explorer] [class*="bg-kas-950"],
+[data-merchants-explorer] [class*="bg-zinc-950"] {
+  background: #fffdf8;
+  border-color: #cbd7ca;
+  color: #315448;
+}
+[data-merchants-explorer] button[aria-pressed="true"],
+[data-merchants-explorer] .badge {
+  background: #e3f0e5;
+  color: #126c55;
+}
+[data-merchants-explorer] .input::placeholder {
+  color: #52675d;
+}
+[data-pay-surfaces] article > div:first-child > span:first-child {
+  background: #183b32;
+  border-color: #183b32;
+}
+
+/* Readable contrast for light marketing pages. */
+.retail-page .btn-primary {
+  color: #ffffff !important;
+}
+
+body:has(.retail-page:not([data-pay-surfaces])) .beta-banner {
+  background: #fff1d6;
+  border-color: #ecd5aa;
+  color: #684719;
+}
+body:has(.retail-page:not([data-pay-surfaces])) .beta-banner :is(a, button, svg) {
+  color: #684719;
+}
+
+body:has(.retail-page:not([data-pay-surfaces])) > header a > span span {
+  color: #126c55;
+}
+
+body:has(.retail-page:not([data-pay-surfaces])) > header [data-mobile-auth-link] {
+  background: #ffffff;
+  border-color: #cbd7ca;
+  color: #183b32;
+}
+
+body:has(.retail-page:not([data-pay-surfaces])) > footer {
+  background: #0b1112;
+  color: #b0bcb7;
+}
+
+html {
+  background-color: #0b1112;
+}
+
 @media print {
   .buyer-tax-receipt [data-testid="receipt-refunds"] li {
     background: #ffffff !important;

@@ -844,7 +844,7 @@ test("/pay demo card: no Product or Offer microdata, price and name hooks kept f
   }
   assert.ok(sandbox.includes('itemProp="name"'), "itemProp name kept");
   assert.ok(sandbox.includes('itemProp="price"'), "itemProp price kept for auto.js detection");
-  assert.ok(sandbox.includes('data-kasgate-item="KasGate T-shirt"'), "demo T-shirt keeps its item name for auto.js");
+  assert.ok(sandbox.includes('data-kasgate-item="KasGate T shirt"'), "demo T-shirt keeps its item name for auto.js");
   assert.ok(!sandbox.includes("schema.org Product"), "demo card copy no longer claims schema.org Product markup");
   const pay = readFileSync(join(root, "app/pay/page.tsx"), "utf8");
   assert.ok(pay.includes('<JsonLd data={softwareApplicationJsonLd("pay")} />'), "/pay SoftwareApplication JSON-LD intact");
