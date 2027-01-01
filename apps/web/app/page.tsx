@@ -1,6 +1,7 @@
 import { Server, ArrowRight, BadgePercent, CalendarCheck, Globe, HandCoins, Link2, QrCode, Send, ShoppingBag, UserPlus, Wallet, Zap } from "lucide-react";
 import Link from "next/link";
 import { JsonLd } from "@/components/json-ld";
+import { HomeBlockDagBackground } from "@/components/home-blockdag-background";
 import { PoweredByKaspa } from "@/components/powered-by-kaspa";
 import { RetailProductVisual } from "@/components/retail-product-visual";
 import { homeMetadata, organizationJsonLd, webSiteJsonLd } from "@/lib/seo";
@@ -21,7 +22,8 @@ export default async function LandingPage() {
   const merchantHref = merchantCtaHref((await readSessionToken()) !== null, "/dashboard#dash-pay");
 
   return (
-    <div className="retail-page">
+    <div className="retail-page home-blockdag-page">
+      <HomeBlockDagBackground />
       <JsonLd data={[organizationJsonLd(), webSiteJsonLd()]} />
       <div className="hero-glow">
         <section className="retail-hero mx-auto max-w-6xl px-4 pb-10 pt-8 text-center sm:pb-16 sm:pt-14" data-home-hero="">

@@ -456,6 +456,32 @@ html {
   background-color: #0b1112;
 }
 
+
+/* Home page only: faint animated Kaspa blockDAG background. */
+.home-blockdag-page {
+  position: relative;
+  isolation: isolate;
+  overflow: clip;
+}
+.home-blockdag {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  overflow: clip;
+  pointer-events: none;
+  user-select: none;
+}
+.home-blockdag canvas {
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 80px, #000 calc(100% - 80px), transparent);
+  mask-image: linear-gradient(to right, transparent, #000 80px, #000 calc(100% - 80px), transparent);
+  position: sticky;
+  top: 0;
+  display: block;
+  width: 100%;
+  height: 100vh;
+  height: 100svh;
+}
+
 @media print {
   .buyer-tax-receipt [data-testid="receipt-refunds"] li {
     background: #ffffff !important;
