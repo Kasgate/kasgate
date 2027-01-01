@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { BlockDagBackground } from "@/components/blockdag-background";
 import { PoweredByKaspa } from "@/components/powered-by-kaspa";
 import { MerchantsShowcaseExplorer } from "@/components/merchants-showcase-explorer";
 import { gatewayRequest } from "@/lib/server/gateway";
@@ -23,8 +24,8 @@ export default async function MerchantsPage() {
   const listStoreHref = merchantCtaHref((await readSessionToken()) !== null, SHOWCASE_DASHBOARD_PATH);
 
   return (
-    <div className="retail-page"><div className="mx-auto min-w-0 max-w-6xl px-4 py-10" data-merchants-page="">
-      <div className="mb-8 flex flex-wrap items-end justify-between gap-3">
+    <div className="retail-page blockdag-page"><BlockDagBackground /><div className="mx-auto min-w-0 max-w-6xl px-4 py-10" data-merchants-page="">
+      <div className="blockdag-hero-copy mb-8 flex flex-wrap items-end justify-between gap-3">
         <div className="min-w-0">
           <p className="mb-3 text-sm font-medium text-kas-300">The Payment Layer for Humans and AI</p>
           <h1 className="text-2xl font-semibold text-zinc-100 sm:text-3xl">Merchants Accepting KasGate</h1>

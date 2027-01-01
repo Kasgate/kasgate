@@ -70,7 +70,7 @@ function createCenteredRoundedSquarePath(size: number, radius: number): Path2D {
   return path;
 }
 
-export function HomeBlockDagBackground() {
+export function BlockDagBackground() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
   useEffect(() => {
@@ -582,7 +582,7 @@ export function HomeBlockDagBackground() {
   }, []);
 
   return (
-    <div className="home-blockdag" aria-hidden="true" data-home-blockdag="">
+    <div className="blockdag-bg" aria-hidden="true" data-blockdag-bg="">
       <canvas ref={canvasRef} />
     </div>
   );

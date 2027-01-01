@@ -1,6 +1,7 @@
 import { Activity, Server, ArrowRight, Bot, ChevronDown, ExternalLink, FileSpreadsheet, Gauge, Hexagon, Layers, Lock, ShieldCheck, Terminal, Wallet, Zap } from "lucide-react";
 import Link from "next/link";
 import { AiAgentsDiscovery } from "@/components/ai-agents-discovery";
+import { BlockDagBackground } from "@/components/blockdag-background";
 import { CodeBlock } from "@/components/code-block";
 import { FaucetBox } from "@/components/faucet-box";
 import { HowItWorksSwitcher } from "@/components/how-it-works-switcher";
@@ -79,10 +80,11 @@ export default async function DevelopersPage() {
     : GATEWAY_PUBLIC_URL;
 
   return (
-    <div className="retail-subtle">
+    <div className="retail-subtle blockdag-page">
+      <BlockDagBackground />
       <JsonLd data={[organizationJsonLd(), webSiteJsonLd()]} />
       <div className="hero-glow">
-        <section className="mx-auto max-w-6xl px-4 pb-8 pt-10 text-center sm:pb-10 sm:pt-14">
+        <section className="blockdag-hero-copy mx-auto max-w-6xl px-4 pb-8 pt-10 text-center sm:pb-10 sm:pt-14">
 <div className="flex flex-wrap items-center justify-center gap-2">
             <NetworkPill />
             <NetworkSwitchLink />
