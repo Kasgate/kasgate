@@ -36,7 +36,7 @@ import {
   type RequestOptionsJson,
 } from "@/lib/webauthn";
 import { CodeBlock } from "./code-block";
-import { KasGateMark } from "./kasgate-mark";
+import { KasGateHexagonLogo } from "./kasgate-hexagon-logo";
 import { PayoutHelpLinks } from "./payout-help-links";
 import { ApiKeyReveal } from "./api-key-reveal";
 import { CopyButton } from "./copy-button";
@@ -88,7 +88,7 @@ export function OnboardingWizard({
   return (
     <div className="mx-auto max-w-3xl px-4 py-10">
       <div className="mb-6 flex items-start gap-3" data-product-brand="">
-        <KasGateMark className="mt-0.5 h-9 w-auto flex-none" />
+        <KasGateHexagonLogo className="mt-0.5 h-9 w-auto flex-none" />
         <div className="min-w-0">
           <h1 className="text-2xl font-semibold text-zinc-100">
             {path === "store" ? "Open your store with KasGate" : "Get started with KasGate in 60 seconds"}
