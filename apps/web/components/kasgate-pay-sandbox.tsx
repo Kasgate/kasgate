@@ -100,7 +100,7 @@ const Storefront = memo(function Storefront() {
       <article className="card flex min-w-0 flex-col p-4" data-kasgate-item="KasGate starter bundle" data-sku="BNDL-01" data-items={BUNDLE_ITEMS}>
         <span className="badge w-fit border-zinc-700 bg-zinc-900 font-mono text-[11px] text-zinc-400">[data-items] itemized</span>
         <h3 className="mt-3 font-medium text-zinc-100">Starter bundle</h3>
-        <p className="mt-1 text-sm text-zinc-500">2 × sticker pack ($4.99) + 1 × T-shirt ($24.00). Line items must add up to the price.</p>
+        <p className="mt-1 text-sm text-zinc-500">2 × sticker pack ($4.99) + 1 × T shirt ($24.00). Line items must add up to the price.</p>
         <div className="mt-auto pt-4">
           <span className="text-2xl font-semibold text-zinc-50" data-kasgate-price="33.98">
             $33.98

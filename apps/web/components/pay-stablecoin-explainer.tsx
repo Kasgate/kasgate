@@ -57,7 +57,7 @@ export function StablecoinCheckoutExplainer() {
       <div className="mt-5 grid min-w-0 gap-6 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
         <div className="min-w-0">
           {breakdown ? <TwoOutputBreakdownView breakdown={breakdown} depositAddress={null} treasuryAddress={null} merchantPayoutUsd={EXAMPLE_USD} asset="USDC / USDT" feeBps={0} /> : null}
-          <p className="mt-2 text-xs text-zinc-500">Example only: $49.99 at 1 KAS = $0.10. Every checkout uses its own live fixed rate quote (includes conversion, network, and swap liquidity partner costs; 0% onchain KasGate protocol fee).</p>
+          <p className="mt-2 text-xs text-zinc-500">Example only: $49.99 at 1 KAS = $0.10. Every checkout shows its own fixed price, including conversion and network costs. KasGate charges a 0% fee.</p>
         </div>
         <div className="min-w-0 space-y-4">
           <div>
