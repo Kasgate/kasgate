@@ -49,7 +49,7 @@ Verified live on testnet-10: one paid call to the demo endpoint returned 200 wit
 - `maxPriceSompi` (default 20 KAS) is a hard per-call circuit breaker, checked against the recomputed total before anything is signed. A per-call `maxSpendKas` / `maxPriceKas` can only tighten it, never raise it.
 - `sessionBudgetSompi` is an optional session cap (the MCP server's spend budget): a quote is reserved before signing, committed on a settled receipt, and released on failure.
 - At most one payment is made per call. A 409 `payment_replayed` becomes `PaymentReplayedError`. A 402 `payment_expired` is re-challenged once.
-- Challenges are validated before signing: `kaspa-exact-v1` on the client's network (address prefix `kaspatest:` or `kaspa:`), fee `max(ceil(amount * 100 / 10_000), min_output_sompi)` for standard endpoints (legacy fee version 1 on Testnet 10 and Kaspa node endpoints use `150` instead of `100`), merchant output at least `2 * min_output_sompi`, unexpired nonce.
+- Challenges are validated before signing: `kaspa-exact-v1` on the client's network (address prefix `kaspatest:` or `kaspa:`), fee `max(ceil(amount * 100 / 10_000), min_output_sompi)` for standard endpoints (legacy fee version 1 on Testnet 10 and KasRelay endpoints use `150` instead of `100`), merchant output at least `2 * min_output_sompi`, unexpired nonce.
 - Free trials (`X-KasGate-Trial-Offer`, `X-KasGate-Trial`, `X-KasGate-Trial-Receipt`) move no coins. The signed text is rebuilt locally from this request.
 - Prepaid balance and refunds-status reads send `X-KasGate-Balance-Timestamp` and `X-KasGate-Balance-Signature`. The two purposes (`kasgate:v1:prepaid-balance-read` and `kasgate:v1:refunds-status-read`) are not interchangeable.
 

@@ -265,3 +265,32 @@ test("POS customer charge and confirmation views highlight USD total and clear K
   assert.match(pos, /data-testid="pos-multi-output"/);
   assert.match(pos, /data-testid="pos-sound-toggle"/);
 });
+
+test("POS amount and preset buttons show the selected currency symbol and code", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { formatPosFiat, POS_PRESET_AMOUNTS } = await import("./pos.ts");
+  const { FIAT_CURRENCY_META, SUPPORTED_FIAT_CURRENCIES, formatFiatDisplay } = await import("./fiat-currency.ts");
+  assert.equal(formatPosFiat("", "RON"), "0.00 lei RON");
+  assert.equal(formatPosFiat("50.00", "RON"), "50.00 lei RON");
+  assert.equal(formatPosFiat("50.00", "EUR"), "€50.00 EUR");
+  assert.equal(formatPosFiat("50.00", "USD"), "$50.00 USD");
+  assert.equal(formatPosFiat("50.00", "JPY"), "¥50 JPY");
+  assert.equal(formatPosFiat("5.00", "CAD"), "CA$5.00 CAD");
+  for (const currency of SUPPORTED_FIAT_CURRENCIES) {
+    for (const amount of ["", ...POS_PRESET_AMOUNTS]) {
+      const shown = formatPosFiat(amount, currency);
+      assert.ok(shown.includes(formatFiatDisplay(amount || 0, currency)), currency + ": " + shown);
+      assert.ok(shown.includes(FIAT_CURRENCY_META[currency].symbol.trim()), currency + ": " + shown);
+      assert.ok(shown.includes(currency), currency + ": " + shown);
+      if (currency !== "USD") assert.ok(!shown.includes("USD"));
+      if (currency !== "USD" && currency !== "CAD" && currency !== "AUD" && currency !== "NZD" && currency !== "SGD" && currency !== "HKD") {
+        assert.ok(!shown.includes("$"), currency + ": " + shown);
+      }
+    }
+  }
+  const pos = readFileSync(new URL("../components/pos-counter.tsx", import.meta.url), "utf8");
+  assert.ok(pos.includes("Sale Total ({selectedCurrency})"));
+  assert.ok(pos.includes("{formatPosFiat(posDisplayAmount, selectedCurrency)}"));
+  assert.ok(pos.includes("const shortLabel = formatPosFiat(preset, selectedCurrency);"));
+  assert.doesNotMatch(pos, /Sale Total \(USD\)/);
+});

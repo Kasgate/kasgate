@@ -36,7 +36,7 @@ test("Pillar 1: homepage has Choose your path split, collapsible Technical & pri
 
 test("Pillar 1 & 3: AiAgentsDiscovery exposes /llms.txt, /openapi.json, and live HTTP 402 curl with CopyButton", () => {
   const comp = src("components/ai-agents-discovery.tsx");
-  assert.ok(comp.includes("For AI Agents"), "heading present");
+  assert.ok(comp.includes("For Agents"), "heading present");
   assert.ok(comp.includes("/llms.txt"), "llms.txt present");
   assert.ok(comp.includes("/openapi.json"), "openapi.json present");
   assert.ok(comp.includes("/p/gatekeeper/l1/network"), "mainnet live HTTP 402 endpoint present");

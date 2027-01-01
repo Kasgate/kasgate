@@ -70,7 +70,7 @@ export function StepUpModal({
     e.preventDefault();
     const cleaned = code.trim();
     if (!/^[0-9]{6}$/.test(cleaned)) {
-      setError("Enter the 6-digit code from your email.");
+      setError("Enter the 6 digit code from your email.");
       return;
     }
     setBusy(true);
@@ -225,16 +225,16 @@ export function StepUpModal({
           {method === "email_otp" && hasVerifiedEmail ? (
             <div className="space-y-4">
               <p className="text-xs text-zinc-400">
-                We will send a 6-digit security code to <span className="font-mono text-zinc-200">{merchant.email}</span>.
+                We will send a 6 digit security code to <span className="font-mono text-zinc-200">{merchant.email}</span>.
               </p>
               {!emailSent ? (
                 <button type="button" className="btn-primary w-full" onClick={() => void requestEmailCode()} disabled={busy}>
                   <Mail className="h-4 w-4" aria-hidden />
-                  {busy ? "Sending code..." : "Send 6-digit security code"}
+                  {busy ? "Sending code..." : "Send 6 digit security code"}
                 </button>
               ) : (
                 <form className="space-y-3" onSubmit={(e) => void verifyEmailCode(e)}>
-                  <Field label="6-digit verification code" htmlFor="stepup-email-code">
+                  <Field label="6 digit verification code" htmlFor="stepup-email-code">
                     <input
                       id="stepup-email-code"
                       className="input font-mono tracking-widest"
@@ -274,7 +274,7 @@ export function StepUpModal({
           {method === "wallet" && merchant.kaspa_address ? (
             <div className="space-y-3">
               <p className="text-xs text-zinc-400">
-                Sign a one-time security message with your linked Kaspa address to authorize this payout change.
+                Sign a one time security message with your linked Kaspa address to authorize this payout change.
               </p>
               <WalletProofPanel
                 purpose="step_up"

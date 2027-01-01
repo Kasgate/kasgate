@@ -10,7 +10,7 @@ import {
 } from "./pay-links";
 import { sompiToKasDecimal } from "./kaspa-uri";
 import { siteUrl } from "./seo";
-import { isSupportedFiatCurrency, normalizeFiatCurrency, SUPPORTED_FIAT_CURRENCIES, type FiatCurrency } from "./fiat-currency";
+import { FIAT_CURRENCY_META, formatFiatDisplay, isSupportedFiatCurrency, normalizeFiatCurrency, SUPPORTED_FIAT_CURRENCIES, type FiatCurrency } from "./fiat-currency";
 
 /**
  * Shared types, strict validators, and countertop keypad helpers for
@@ -313,6 +313,16 @@ export function formatKeypadDisplay(raw: string): string {
   const intFormatted = Number.isFinite(intNum) ? intNum.toLocaleString("en-US") : intRaw;
   if (parts.length === 1) return "$" + intFormatted;
   return "$" + intFormatted + "." + (parts[1] ?? "");
+}
+
+/** Countertop amount in the selected currency, using the shared fiat formatter and showing every currency symbol. */
+export function formatPosFiat(amount: string | number, currency: FiatCurrency): string {
+  const code = normalizeFiatCurrency(currency);
+  const formatted = formatFiatDisplay(amount === "" ? 0 : amount, code);
+  if (code === "USD" || code === "EUR" || code === "GBP" || code === "JPY" || code === "RON" || code === "CHF") {
+    return formatted;
+  }
+  return FIAT_CURRENCY_META[code].symbol + formatted;
 }
 
 /** Builds the shareable countertop register URL for a merchant. */

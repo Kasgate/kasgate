@@ -53,14 +53,14 @@ export function TwoOutputBreakdownView({
   const noFee = breakdown.protocolFeeSompi === 0n;
   const spread = spreadBps === undefined ? null : swapSpreadSompi(breakdown.swapInputSompi, spreadBps);
   const allOutputs = [
-    { n: 1, title: "Swap deposit (liquidity partner)", kas: breakdown.swapInputKas, sompi: breakdown.swapInputSompi, address: depositAddress, pending: "Issued when the settlement opens", note: noFee ? "Plain-address Kaspa QR (works with every Kaspa wallet). Locked fixed-rate quote includes conversion, network, and swap liquidity partner costs." : "Fixed-rate reverse quote; the swap spread is inside this output." },
+    { n: 1, title: "Swap deposit (liquidity partner)", kas: breakdown.swapInputKas, sompi: breakdown.swapInputSompi, address: depositAddress, pending: "Issued when the settlement opens", note: noFee ? "Plain address Kaspa QR (works with every Kaspa wallet). Locked fixed rate quote includes conversion, network, and swap liquidity partner costs." : "Fixed rate reverse quote; the swap spread is inside this output." },
     { n: 2, title: "KasGate protocol fee", kas: breakdown.protocolFeeKas, sompi: breakdown.protocolFeeSompi, address: treasuryAddress, pending: "KasGate treasury", note: breakdown.feeIsMinimum ? feeRule + ": the minimum applies." : feeRule + ": the percentage of output 1 applies." },
   ];
   const outputs = noFee ? allOutputs.slice(0, 1) : allOutputs;
   return (
     <div className="min-w-0 space-y-3" data-two-output="">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-sm font-medium text-zinc-100">{noFee ? "One Kaspa transaction, one output (0% on-chain protocol fee)" : "One Kaspa transaction, two outputs"}</p>
+        <p className="text-sm font-medium text-zinc-100">{noFee ? "One Kaspa transaction, one output (0% onchain protocol fee)" : "One Kaspa transaction, two outputs"}</p>
         <span className="badge border-kas-700 bg-kas-900/40 text-kas-200">Buyer pays all</span>
       </div>
       <ol className={noFee ? "grid min-w-0 gap-3" : "grid min-w-0 gap-3 md:grid-cols-2"}>
@@ -82,7 +82,7 @@ export function TwoOutputBreakdownView({
       <dl className="grid min-w-0 gap-1 rounded-lg border border-zinc-800 px-3 py-2 text-xs" data-fee-lines="">
         {spread !== null ? (
           <div className="flex flex-wrap justify-between gap-2" data-fee-line="swap_spread">
-            <dt className="text-zinc-400">Swap spread (inside Output 1, from the fixed-rate quote)</dt>
+            <dt className="text-zinc-400">Swap spread (inside Output 1, from the fixed rate quote)</dt>
             <dd className="font-mono text-zinc-200">{formatSompiAsKas(spread)} KAS</dd>
           </div>
         ) : null}

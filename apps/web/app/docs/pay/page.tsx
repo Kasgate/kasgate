@@ -300,12 +300,12 @@ export default async function KasGatePayDocsPage() {
           The complete KasGate Pay suite
         </h2>
         <p className="mt-2 text-sm text-zinc-400">
-          The one-line HTML embed below is one of several ways to accept KasGate Pay. Every option uses the same settlement rails, automatic confirmation, and signed receipts.
+          The one line HTML embed below is one of several ways to accept KasGate Pay. Every option uses the same settlement rails, automatic confirmation, and signed receipts.
         </p>
         <ul className="mt-4 grid min-w-0 gap-3 sm:grid-cols-2">
           {[
             { href: merchantHref, title: "Pay Links", body: "Shareable hosted checkout links for invoices, chats, and social posts, created in the merchant dashboard." },
-            { href: "/pos", title: "In-Person POS", body: "Register and counter checkout for physical stores, with staff PINs and QR charges." },
+            { href: "/pos", title: "In Person POS", body: "Register and counter checkout for physical stores, with staff PINs and QR charges." },
             { href: "/docs/woocommerce", title: "WooCommerce", body: "Accept KasGate Pay in your WooCommerce store with the KasGate Pay plugin." },
             { href: "/docs/shopify", title: "Shopify", body: "Accept KasGate Pay at Shopify checkout as an offsite payment method." },
           ].map((item) => (
@@ -319,22 +319,22 @@ export default async function KasGatePayDocsPage() {
         </ul>
         <ul className="mt-4 list-disc space-y-2 pl-5 text-sm text-zinc-400">
           <li>
-            <span className="text-zinc-200">One-line HTML embed (auto.js).</span> Paste one script tag to add a Pay with KasGate Pay button next to each price on any page. Steps 1 to 3 below
+            <span className="text-zinc-200">One line HTML embed (auto.js).</span> Paste one script tag to add a Pay with KasGate Pay button next to each price on any page. Steps 1 to 3 below
             walk through it.
           </li>
           <li>
-            <span className="text-zinc-200">Direct KAS and multi-chain USDC/USDT settlement.</span> Choose Direct KAS, USDC on Base, USDT on Base, USDT on BNB, or USDT on Solana. See{" "}
+            <span className="text-zinc-200">Direct KAS and multichain USDC/USDT settlement.</span> Choose Direct KAS, USDC on Base, USDT on Base, USDT on BNB, or USDT on Solana. See{" "}
             <a href="#settlement-rails" className="text-kas-400 hover:text-kas-300">
               settlement rails
             </a>
             .
           </li>
           <li>
-            <span className="text-zinc-200">Automatic on-chain confirmation.</span> KasGate watches Kaspa for the payment and confirms it on its own, so buyers never have to submit a
+            <span className="text-zinc-200">Automatic onchain confirmation.</span> KasGate watches Kaspa for the payment and confirms it on its own, so buyers never have to submit a
             transaction id by hand. Your store or server learns about confirmed payments through signed webhooks.
           </li>
           <li>
-            <span className="text-zinc-200">BIP-340 signed receipts.</span> Settled payments carry a gateway-signed receipt. The public signing keys are published at{" "}
+            <span className="text-zinc-200">BIP-340 signed receipts.</span> Settled payments carry a gateway signed receipt. The public signing keys are published at{" "}
             <code className="break-all font-mono text-zinc-300">{(IS_TESTNET ? TESTNET_GATEWAY_URL : MAINNET_GATEWAY_URL)}/.well-known/kasgate-keys.json</code> and in{" "}
             <code className="break-all font-mono text-zinc-300">{(IS_TESTNET ? TESTNET_GATEWAY_URL : MAINNET_GATEWAY_URL)}/.well-known/x402</code>.
           </li>
@@ -356,10 +356,10 @@ export default async function KasGatePayDocsPage() {
 
       <section id="pos-setup" aria-labelledby="pos-setup-heading" className="mt-12 min-w-0 scroll-mt-24" data-docs-pos-setup="">
         <h2 id="pos-setup-heading" className="text-xl font-semibold text-zinc-50">
-          In-Person POS: how it works
+          In Person POS: how it works
         </h2>
         <p className="mt-2 text-sm text-zinc-400">
-          In-Person POS turns any phone or tablet into a KasGate Pay register for your counter. Set it up in three quick steps:
+          In Person POS turns any phone or tablet into a KasGate Pay register for your counter. Set it up in three quick steps:
         </p>
         <ol className="mt-3 list-decimal space-y-2 pl-5 text-sm text-zinc-400">
           <li>
@@ -579,18 +579,18 @@ export default async function KasGatePayDocsPage() {
         Stablecoin rails on your own site: <code className="font-mono text-base">data-stablecoin-endpoint</code>
       </h2>
       <p className="mt-2 text-sm text-zinc-400">
-        The gateway&apos;s USDC on Base route is merchant-authenticated, so a browser on your site cannot call them directly. Add{" "}
+        The gateway&apos;s USDC on Base route is merchant authenticated, so a browser on your site cannot call them directly. Add{" "}
         <code className="font-mono text-zinc-300">data-stablecoin-endpoint</code> pointing at a small proxy on your own server (it holds your API key), plus{" "}
         <code className="font-mono text-zinc-300">data-usdc-base-address</code> for the payout address.
         The checkout is non custodial: the on chain KasGate fee on stablecoin rails is 0% at every order size, so the buyer sends one single output {IS_TESTNET ? "testnet-10" : "Kaspa mainnet"} transaction to the instant swap partner&apos;s deposit address, and you receive exactly the invoice amount.
       </p>
       <ul className="mt-3 list-disc space-y-1 pl-5 text-sm text-zinc-400">
         <li>
-          <span className="text-zinc-200">Without the attribute</span> on a cross-origin site, the USDC and USDT options are disabled with the message{" "}
+          <span className="text-zinc-200">Without the attribute</span> on a cross origin site, the USDC and USDT options are disabled with the message{" "}
           <q>This merchant hasn&apos;t connected stablecoin settlement. Pay with Direct KAS.</q> and no request is sent. Direct KAS keeps working.
         </li>
         <li>
-          On the KasGate site itself (same origin) the default <code className="font-mono text-zinc-300">/api/pay/stablecoin</code> proxy uses your signed-in merchant session. {IS_TESTNET ? (<>With{" "}
+          On the KasGate site itself (same origin) the default <code className="font-mono text-zinc-300">/api/pay/stablecoin</code> proxy uses your signed in merchant session. {IS_TESTNET ? (<>With{" "}
           <code className="font-mono text-zinc-300">data-demo=&quot;true&quot;</code> the checkout runs a clearly labelled local sandbox simulation and calls nothing.</>) : "Without it, Direct KAS still works."}
         </li>
       </ul>
@@ -603,7 +603,7 @@ export default async function KasGatePayDocsPage() {
         and <code className="font-mono text-zinc-300">.kasgate-price</code> only (generic hooks like <code className="font-mono text-zinc-300">.price</code> are not scanned). Prices are read
         in USD; negative, zero, NaN, malformed or over-$10,000 values are ignored. Visible price text must be a single standalone USD amount such as{" "}
         <code className="font-mono text-zinc-300">$1,299.00</code>: other currencies, ranges and prefixes like &quot;From $&quot; get no button. If an element has a price attribute and
-        visible price text, the two must match to the cent. The price is re-read when the buyer taps the button, so a changed or broken price never opens a stale checkout. Name the item with{" "}
+        visible price text, the two must match to the cent. The price is reread when the buyer taps the button, so a changed or broken price never opens a stale checkout. Name the item with{" "}
         <code className="font-mono text-zinc-300">data-kasgate-item</code> or schema.org <code className="font-mono text-zinc-300">itemprop=&quot;name&quot;</code>. Add{" "}
         <code className="font-mono text-zinc-300">data-kasgate-ignore</code> to skip an element.
       </p>
@@ -635,20 +635,20 @@ export default async function KasGatePayDocsPage() {
       </p>
       <CodeBlock code={networkSample(ORDER_MARKUP)} title="html" />
 
-      <h2 className="mt-12 text-xl font-semibold text-zinc-50">Locked-in pricing and the 15-minute rate lock</h2>
+      <h2 className="mt-12 text-xl font-semibold text-zinc-50">Locked in pricing and the 15 minute rate lock</h2>
       <p className="mt-2 text-sm text-zinc-400">
         Every quote locks the KAS/USD rate for 15 minutes (<code className="font-mono text-zinc-300">rate_lock_seconds: 900</code>, from{" "}
         <code className="font-mono text-zinc-300">rate_locked_at</code> to <code className="font-mono text-zinc-300">rate_expires_at</code>). The checkout shows the locked USD price next to the KAS
         quote (for stablecoin rails, the 1:1 USDC or USDT amount you receive) and a live <code className="font-mono text-zinc-300">MM:SS</code> countdown that ticks every second. At{" "}
         <code className="font-mono text-zinc-300">00:00</code> the quote can no longer be paid: the sheet shows <span className="text-zinc-200">Rate lock expired, refresh quote</span> and a
-        one-click <span className="text-zinc-200">Refresh quote</span> button that creates a new quote at the current rate.
+        one click <span className="text-zinc-200">Refresh quote</span> button that creates a new quote at the current rate.
       </p>
 
       <h2 className="mt-12 text-xl font-semibold text-zinc-50">Itemized cryptographic receipts</h2>
       <p className="mb-3 mt-2 text-sm text-zinc-400">
         When a checkout settles, the sheet renders an itemized receipt with Copy JSON and Download JSON buttons: <code className="font-mono text-zinc-300">receipt_id</code>, order and invoice ids,
         line items, gross USD, the KAS amount and spot rate, the platform fee (0% under 26.67 KAS, 0.75% from 26.67 KAS{IS_TESTNET ? "; 0% during the testnet-10 launch" : ""}), net settlement, the L1 <code className="font-mono text-zinc-300">kas_tx_id</code>,
-        the settlement hash{IS_TESTNET ? (<> (with a <code className="font-mono text-zinc-300">tn10_sandbox</code> badge for simulated settlements)</>) : null} and the signature proof from the gateway-signed
+        the settlement hash{IS_TESTNET ? (<> (with a <code className="font-mono text-zinc-300">tn10_sandbox</code> badge for simulated settlements)</>) : null} and the signature proof from the gateway signed
         kasgate-receipt-v1. The same object is dispatched as <code className="font-mono text-zinc-300">kasgate-pay:itemized-receipt</code>. As with every receipt, verify it on your server
         before fulfilling.
       </p>
@@ -685,10 +685,10 @@ export default async function KasGatePayDocsPage() {
         ))}
       </ul>
 
-      <h2 className="mt-12 text-xl font-semibold text-zinc-50">Non-custodial refunds</h2>
+      <h2 className="mt-12 text-xl font-semibold text-zinc-50">Non custodial refunds</h2>
       <p className="mb-3 mt-2 text-sm text-zinc-400">
         Refunds never pass through KasGate. From the dashboard&apos;s <span className="text-zinc-200">KasGate Pay operations</span> panel, choose Refund on a settled order, pick KAS, USDC or USDT,
-        a full or partial amount and the customer&apos;s address (pre-filled from the captured payer address). KasGate returns a pre-filled wallet payout URI with a QR code and a memo; you send
+        a full or partial amount and the customer&apos;s address (prefilled from the captured payer address). KasGate returns a prefilled wallet payout URI with a QR code and a memo; you send
         the refund from your own wallet. Only KAS refunds are confirmed by logging the 64 hex Kaspa tx hash, which the gateway verifies on {IS_TESTNET ? "Kaspa Testnet 10" : "Kaspa mainnet"} L1 and links a refund receipt to the original sale.{" "}{IS_TESTNET ? "" : "On Mainnet, USDC or USDT refund tx hashes cannot be confirmed, and the gateway refuses them."} {IS_TESTNET ? (<>TN10 stablecoin refunds and demo-order refunds can only be simulated (<code className="font-mono text-zinc-300">sandbox_simulate: true</code>). </>) : null}Refund ids are <code className="font-mono text-zinc-300">rfd_</code> followed by 32 hex characters.
       </p>
       <CodeBlock code={networkSample(REFUND_SAMPLE)} title="bash" />
@@ -711,7 +711,7 @@ export default async function KasGatePayDocsPage() {
 
       <h2 id="settlement-rails" className="mt-12 scroll-mt-24 text-xl font-semibold text-zinc-50">Settlement rails</h2>
       <p className="mt-2 text-sm text-zinc-400" data-rails-summary="">
-        Direct KAS, USDC on Base, USDT on Base, USDT on BNB, and USDT on Solana are live. Stablecoin rails pay out 1:1 in USD value. Direct KAS is opt-in and skips the payout leg. Coming-soon rails
+        Direct KAS, USDC on Base, USDT on Base, USDT on BNB, and USDT on Solana are live. Stablecoin rails pay out 1:1 in USD value. Direct KAS is opt in and skips the payout leg. Coming soon rails
         cannot be selected for new checkouts yet: a session that asks for one is refused.
       </p>
       <div className="mt-4 hidden overflow-x-auto rounded-lg border border-zinc-800 sm:block">
@@ -730,7 +730,7 @@ export default async function KasGatePayDocsPage() {
                 <td className="px-3 py-2 font-mono text-xs text-zinc-200">{r.id}</td>
                 <td className="px-3 py-2 text-zinc-300">
                   {r.badge}
-                  {r.direct ? <span className="ml-2 text-xs text-zinc-500">(opt-in)</span> : null}
+                  {r.direct ? <span className="ml-2 text-xs text-zinc-500">(opt in)</span> : null}
                 </td>
                 <td className="px-3 py-2 text-zinc-400">{r.formatHint}</td>
                 <td className="px-3 py-2">
@@ -769,7 +769,7 @@ export default async function KasGatePayDocsPage() {
             </div>
             <p className="mt-1 text-zinc-300">
               {r.badge}
-              {r.direct ? <span className="ml-2 text-xs text-zinc-500">(opt-in)</span> : null}
+              {r.direct ? <span className="ml-2 text-xs text-zinc-500">(opt in)</span> : null}
             </p>
             <p className="mt-0.5 text-xs text-zinc-500">{r.formatHint}</p>
           </li>
@@ -891,7 +891,7 @@ export default async function KasGatePayDocsPage() {
 
       <h2 className="mt-12 text-xl font-semibold text-zinc-50">Verify a kasgate-receipt-v1</h2>
       <p className="mb-3 mt-2 text-sm text-zinc-400">
-        A settled session carries its payout and a gateway-signed <code className="font-mono text-zinc-300">kasgate-receipt-v1</code>. The receipt is also served at{" "}
+        A settled session carries its payout and a gateway signed <code className="font-mono text-zinc-300">kasgate-receipt-v1</code>. The receipt is also served at{" "}
         <code className="font-mono text-zinc-300">GET /v1/receipts/{"{txid}"}</code>.
       </p>
       <CodeBlock code={networkSample(SESSION_SAMPLE)} title="json" />

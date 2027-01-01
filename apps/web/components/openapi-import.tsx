@@ -96,7 +96,7 @@ export function OpenApiImport({ onClose, onImported, onUnauthorized }: Props) {
     else if (pricing.status === "loading") out.price = "Loading the minimum price from the gateway…";
     if (headerName.trim() !== "" || headerValue !== "") {
       if (!HEADER_NAME_RE.test(headerName.trim())) out.header = "Enter a valid header name";
-      else if (headerValue === "" || /[\r\n]/.test(headerValue)) out.header = "Enter a single-line header value";
+      else if (headerValue === "" || /[\r\n]/.test(headerValue)) out.header = "Enter a single line header value";
     }
     return out;
   }, [sourceKind, specUrl, file, fileError, baseUrl, currency, defaultSompi, defaultMicros, pricing, headerName, headerValue]);
@@ -503,7 +503,7 @@ export function OpenApiImport({ onClose, onImported, onUnauthorized }: Props) {
                 Back
               </button>
               <span className="text-xs text-zinc-500">
-                {selectedKeys.length} of {importable.length} selected · all-or-nothing: if any row fails, nothing is created.
+                {selectedKeys.length} of {importable.length} selected · all or nothing: if any row fails, nothing is created.
               </span>
             </div>
           </div>

@@ -173,7 +173,7 @@ export function PasskeysPanel({
         <p className="text-xs text-zinc-500">Loading passkeys...</p>
       ) : passkeys.length === 0 ? (
         <p className="rounded-lg border border-zinc-800/80 bg-zinc-950/70 px-3.5 py-3 text-xs text-zinc-400">
-          No passkeys registered yet. Add one above for faster sign-in and payout security checks.
+          No passkeys registered yet. Add one above for faster sign in and payout security checks.
         </p>
       ) : (
         <ul className="divide-y divide-zinc-800/80 rounded-xl border border-zinc-800 bg-zinc-950/70">

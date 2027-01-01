@@ -113,7 +113,7 @@ curl -sS "http://localhost:3000/api/gatekeeper/health"`;
 
       <h2 className="mt-10 text-xl font-medium text-zinc-100">Paid L1 intelligence calls</h2>
       <p className="mt-3 text-sm text-zinc-400">
-        GateKeeper exposes four read-only Kaspa {IS_TESTNET ? "testnet-10" : "mainnet"} endpoints behind standard HTTP 402 pay-per-call terms:
+        GateKeeper exposes four read only Kaspa {IS_TESTNET ? "testnet-10" : "mainnet"} endpoints behind standard HTTP 402 pay per call terms:
       </p>
       <ul className="mt-3 list-disc space-y-2 pl-5 text-sm text-zinc-400">
         <li>
@@ -121,7 +121,7 @@ curl -sS "http://localhost:3000/api/gatekeeper/health"`;
           header counts, difficulty, mempool size, and sync state.
         </li>
         <li>
-          <code className="break-all font-mono text-zinc-300">GET /p/gatekeeper/l1/fees</code>: current priority, normal, and low fee-rate
+          <code className="break-all font-mono text-zinc-300">GET /p/gatekeeper/l1/fees</code>: current priority, normal, and low fee rate
           estimates plus estimated standard transaction fee in sompi.
         </li>
         <li>
@@ -130,7 +130,7 @@ curl -sS "http://localhost:3000/api/gatekeeper/health"`;
         </li>
         <li>
           <code className="break-all font-mono text-zinc-300">GET /p/gatekeeper/l1/tx/&#123;tx_id&#125;</code>: acceptance status, block time,
-          input/output counts, and total output sompi for a 64-char {IS_TESTNET ? "testnet-10" : "mainnet"} transaction ID.
+          input/output counts, and total output sompi for a 64 char {IS_TESTNET ? "testnet-10" : "mainnet"} transaction ID.
         </li>
       </ul>
       <div className="mt-4 space-y-3">
@@ -216,7 +216,7 @@ curl -sS "http://localhost:3000/api/gatekeeper/health"`;
         <code className="font-mono text-zinc-300">RouteRequest</code> (<code className="font-mono text-zinc-300">method</code>,{" "}
         <code className="font-mono text-zinc-300">path</code>, optional <code className="font-mono text-zinc-300">body</code> for non-GET calls,{" "}
         <code className="font-mono text-zinc-300">purpose</code>, and optional <code className="font-mono text-zinc-300">max_spend_sompi</code>,
-        which can only lower the per-call cap). The router ranks healthy {IS_TESTNET ? "testnet-10" : "mainnet"} providers by cheapest usable payment mode (
+        which can only lower the per call cap). The router ranks healthy {IS_TESTNET ? "testnet-10" : "mainnet"} providers by cheapest usable payment mode (
         <code className="font-mono text-zinc-300">channel_voucher</code>, <code className="font-mono text-zinc-300">prepaid</code>, then{" "}
         <code className="font-mono text-zinc-300">on_chain</code>) and latency, and returns a verified{" "}
         <code className="font-mono text-zinc-300">RouteResult</code> (<code className="font-mono text-zinc-300">provider_url</code>,{" "}
@@ -266,7 +266,7 @@ curl -sS "http://localhost:3000/api/gatekeeper/health"`;
       <h2 className="mt-10 text-xl font-medium text-zinc-100">Spend caps</h2>
       <p className="mt-3 text-sm text-zinc-400">
         Canary probes and router calls operate under hard spend caps denominated in sompi (1 KAS = 100,000,000 sompi), configured on the GateKeeper
-        service with <code className="font-mono text-zinc-300">GATEKEEPER_MAX_DAILY_SOMPI</code> (and per-call caps). The health feed reports both{" "}
+        service with <code className="font-mono text-zinc-300">GATEKEEPER_MAX_DAILY_SOMPI</code> (and per call caps). The health feed reports both{" "}
         <code className="font-mono text-zinc-300">spend_today_sompi</code> and{" "}
         <code className="font-mono text-zinc-300">daily_cap_sompi</code>. Once daily spend reaches the cap, paid probes pause until the next UTC day.
         On the MCP server side, local buyer spending is bounded separately by{" "}
@@ -284,7 +284,7 @@ curl -sS "http://localhost:3000/api/gatekeeper/health"`;
           state.
         </li>
         <li>
-          <code className="font-mono text-zinc-300">gatekeeper_fee_estimate</code>: current {IS_TESTNET ? "testnet-10" : "mainnet"} priority, normal, and low fee-rate
+          <code className="font-mono text-zinc-300">gatekeeper_fee_estimate</code>: current {IS_TESTNET ? "testnet-10" : "mainnet"} priority, normal, and low fee rate
           estimates.
         </li>
         <li>

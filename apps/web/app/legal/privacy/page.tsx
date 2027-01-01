@@ -52,13 +52,13 @@ export default function PrivacyPage() {
             <>
               <ul className="list-disc space-y-1 pl-5">
                 <li>
-                  <span className="text-zinc-200">Session cookie</span> (strictly necessary): keeps a merchant signed in to the dashboard. It is HTTP-only and expires on its own.
+                  <span className="text-zinc-200">Session cookie</span> (strictly necessary): keeps a merchant signed in to the dashboard. Scripts cannot read it, and it expires on its own.
                 </li>
                 <li>
                   <span className="text-zinc-200">Local storage</span>: remembers small preferences, {IS_TESTNET ? "such as hiding the testnet banner." : "such as dismissed notices."}
                 </li>
                 <li>
-                  <span className="text-zinc-200">Analytics</span>: the website does not use third-party analytics, advertising or tracking cookies. The &quot;analytics&quot; in the
+                  <span className="text-zinc-200">Analytics</span>: the website does not use third party analytics, advertising or tracking cookies. The &quot;analytics&quot; in the
                   dashboard are your own sales figures, computed from your payments.
                 </li>
               </ul>

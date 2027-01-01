@@ -322,7 +322,7 @@ def register_gatekeeper_tools(
         purpose: str = DEFAULT_PURPOSE,
     ) -> dict[str, Any]:
         """Route one request through GateKeeper's smart router: it picks the healthiest, cheapest testnet-10 paid
-        endpoint or Kaspa node and pays with a channel voucher, prepaid balance or on-chain payment.
+        endpoint or KasRelay node and pays with a channel voucher, prepaid balance or on-chain payment.
 
         purpose (1..200 characters, default "gatekeeper_route") labels the spend-guard reservation. max_spend_sompi
         can only lower this server's per-call ceiling. GateKeeper pays from its own spend guard, not

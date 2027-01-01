@@ -4,7 +4,7 @@ import { isFiatBuyEnabled } from "@/lib/server/fiat-redirect";
 
 export const metadata: Metadata = {
   title: "Pay with KasGate",
-  description: "Instant, non-custodial Kaspa checkout with locked-rate fiat pricing.",
+  description: "Instant, non custodial Kaspa checkout with locked rate fiat pricing.",
   robots: { index: false, follow: false },
 };
 

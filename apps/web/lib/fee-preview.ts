@@ -97,7 +97,7 @@ export function buildPayFeePreview(input: PayFeePreviewInput): FeePreviewLine[] 
       label: SWAP_SPREAD_LABEL,
       value: spread === null || !Number.isInteger(spread) || spread < 0 ? "Shown with the quote" : bpsText(spread),
       detail: order !== null && spread !== null && Number.isInteger(spread) && spread >= 0 ? "\u2248 " + kas((order * BigInt(spread)) / 10_000n) : null,
-      note: "The locked fixed-rate quote includes conversion, network and swap liquidity partner costs. The exact KAS sent and the exact stablecoin received are shown before you confirm.",
+      note: "The locked fixed rate quote includes conversion, network and swap liquidity partner costs. The exact KAS sent and the exact stablecoin received are shown before you confirm.",
     });
   }
   return lines;
@@ -128,7 +128,7 @@ export function buildCallFeePreview(input: CallFeePreviewInput): FeePreviewLine[
       label: "KasGate Fee",
       value: kas(split.fee),
       detail: GATEKEEPER_FEE_RULE_TEXT,
-      note: "1.0% of the price, rounded up, never below the on-chain output floor. Taken from the price; the buyer pays nothing extra.",
+      note: "1.0% of the price, rounded up, never below the onchain output floor. Taken from the price; the buyer pays nothing extra.",
     },
     {
       key: "network_fee",
@@ -141,7 +141,7 @@ export function buildCallFeePreview(input: CallFeePreviewInput): FeePreviewLine[
 }
 
 
-export const SELLER_PREPAID_NOTE = "Buyers who pay from prepaid credit pay 1% on deposits of 20 KAS or more, and you keep the full listed price on every call. Deposits below 20 KAS carry a 0.2 KAS fee on standard endpoints. Kaspa node endpoints are charged 1.5% on prepaid deposits, with a minimum fee of 0.2 KAS.";
+export const SELLER_PREPAID_NOTE = "Buyers who pay from prepaid credit pay 1% on deposits of 20 KAS or more, and you keep the full listed price on every call. Deposits below 20 KAS carry a 0.2 KAS fee on standard endpoints. KasRelay endpoints are charged 1.5% on prepaid deposits, with a minimum fee of 0.2 KAS.";
 
 /** Published minimum fee for a direct call, used only until the gateway pricing parameters are available. */
 const DEFAULT_DIRECT_FEE_FLOOR_SOMPI = 20_000_000n;

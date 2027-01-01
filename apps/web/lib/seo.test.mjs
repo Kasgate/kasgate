@@ -43,7 +43,7 @@ test("llms.txt mainnet: states KasGate is live and covers KasGate Pay and GateKe
     "USDC on Base",
     "USDT on BNB",
     "USDT on Solana",
-    "0% on-chain protocol fee",
+    "0% onchain protocol fee",
     "locked quotes include conversion, network, and swap liquidity partner costs",
     "HTTP 402 Payment Required",
     "1.0%",
@@ -311,7 +311,7 @@ const BRAND_SAME_AS_EXPECTED = [
   "https://www.npmjs.com/package/@kasgate/mcp-server",
 ];
 const BRAND_DESCRIPTION_EXPECTED =
-  "The Payment Layer for Humans and AI. Non custodial Kaspa payments for merchants, HTTP 402 APIs, and autonomous AI agents.";
+  "The Payment Layer for Humans and Agents. Non custodial Kaspa payments for merchants, HTTP 402 APIs, and autonomous agents.";
 
 test("JSON-LD: Organization and WebSite carry brand entity fields and sameAs links on both networks", () => {
   for (const [isTestnet, site] of [[false, "https://kasgate.app"], [true, "https://testnet.kasgate.app"]]) {
@@ -554,7 +554,7 @@ test("/sell: 3 step no code wizard, directory toggle, unlisted fallback, dash fr
   const page = readSrc("app/sell/page.tsx");
   const wizard = readSrc("components/seller-listing-wizard.tsx");
   const all = page + wizard;
-  for (const s of ["Your API", "Price and directory", "Live result", "URL slug", "Auto suggested", "Secret upstream header", "stored encrypted", "Publish to public directory (", "/v1/directory", "/openapi.json", "Create as unlisted now", 'apiFetch<EndpointRead>("/api/endpoints"', "/login?next=/sell", "Copy test", 'href="/directory"', "IS_TESTNET"]) {
+  for (const s of ["Your API", "Price and directory", "Live result", "URL slug", "Auto suggested", "Secret header your API checks", "Your paid endpoint URL", "stored encrypted", "Publish to public directory (", "/v1/directory", "/openapi.json", "Create as unlisted now", 'apiFetch<EndpointRead>("/api/endpoints"', "/login?next=/sell", "Copy test", 'href="/directory"', "IS_TESTNET"]) {
     assert.ok(all.includes(s), "/sell missing: " + s);
   }
   for (const src of [page, wizard]) {
@@ -700,29 +700,29 @@ test("KasRelay is presented as live with its 1.5% fee across the homepage, quick
   const relayCard = relay.slice(0, relay.indexOf("] as const"));
   assert.ok(relayCard.includes('badge: "LIVE"'), "KasRelay card badge is LIVE");
   assert.ok(relayCard.includes('badgeClass: "border-[#6bb5a3] bg-[#6bb5a3] text-[#0a1412]"'), "KasRelay card uses the same green LIVE badge style");
-  assert.ok(relayCard.includes("1.5% Kaspa node fee"), "KasRelay card names the live 1.5% fee");
+  assert.ok(relayCard.includes("1.5% KasRelay fee"), "KasRelay card names the live 1.5% fee");
   assert.ok(!/V2 COMING SOON|coming soon/i.test(home), "no stale coming soon copy on the homepage");
   assert.ok(!/\bv2\b/i.test(relayCard), "no v2 label on the KasRelay card");
 
   const feeStart = home.indexOf("data-fee-kasrelay");
   const fee = home.slice(feeStart, home.indexOf("</dd>", feeStart));
-  assert.ok(fee.includes("1.5%"), "homepage Kaspa node fee strip shows 1.5%");
-  assert.ok(!/coming soon/i.test(fee), "homepage Kaspa node fee strip has no coming soon");
+  assert.ok(fee.includes("1.5%"), "homepage KasRelay fee strip shows 1.5%");
+  assert.ok(!/coming soon/i.test(fee), "homepage KasRelay fee strip has no coming soon");
 
   const quickstart = readSrc("app/quickstart/page.tsx");
-  assert.ok(quickstart.includes('<span className="text-zinc-200">Kaspa nodes:</span> 1.5%.'), "quickstart lists KasRelay at 1.5%");
+  assert.ok(quickstart.includes('<span className="text-zinc-200">KasRelay:</span> 1.5%.'), "quickstart lists KasRelay at 1.5%");
 
   const fees = readSrc("app/legal/fees/page.tsx");
   assert.ok(!fees.includes("not live yet, such as KasRelay"), "fees page no longer calls KasRelay not live");
-  assert.ok(/Kaspa node calls[^<]*1\.5% platform fee/.test(fees), "fees page states the live 1.5% Kaspa node fee");
+  assert.ok(/KasRelay node calls[^<]*1\.5% platform fee/.test(fees), "fees page states the live 1.5% KasRelay fee");
 
   const kasrelayDocs = readSrc("app/docs/kasrelay/page.tsx");
-  assert.ok(kasrelayDocs.includes("Paid Kaspa node access is live on"), "KasRelay docs say KasRelay is live");
-  assert.ok(kasrelayDocs.includes("1.5% Kaspa node platform fee"), "KasRelay docs state the 1.5% fee");
+  assert.ok(kasrelayDocs.includes("KasRelay is live on"), "KasRelay docs say KasRelay is live");
+  assert.ok(kasrelayDocs.includes("1.5% KasRelay platform fee"), "KasRelay docs state the 1.5% fee");
   assert.ok(!/launches\s+after the Beta|standard 1\.0%/.test(kasrelayDocs), "KasRelay docs drop the future tier copy");
 
   const docsIndex = readSrc("app/docs/page.tsx");
-  assert.ok(docsIndex.includes("Paid Kaspa node access is live, and paid node calls use the 1.5% Kaspa node fee."), "docs index lists KasRelay as live");
+  assert.ok(docsIndex.includes("KasRelay is live, and paid node calls use the 1.5% KasRelay fee."), "docs index lists KasRelay as live");
 
   for (const [name, src] of [["homepage", home], ["quickstart", quickstart], ["fees", fees], ["kasrelay docs", kasrelayDocs], ["docs index", docsIndex]]) {
     assert.ok(!/coming soon/i.test(src), name + " has no coming soon copy");
@@ -731,7 +731,7 @@ test("KasRelay is presented as live with its 1.5% fee across the homepage, quick
 
   for (const isTestnet of [false, true]) {
     const llms = llmsTxt(isTestnet);
-    assert.ok(llms.includes("/docs/kasrelay: Selling Kaspa node access: live, paid node calls use the 1.5% Kaspa node fee"), "llms.txt lists KasRelay as live");
+    assert.ok(llms.includes("/docs/kasrelay: Selling Kaspa node access (KasRelay): live, paid node calls use the 1.5% KasRelay fee"), "llms.txt lists KasRelay as live");
     assert.ok(!/coming soon/i.test(llms), "llms.txt has no coming soon copy");
     assert.doesNotMatch(llms, FORBIDDEN);
   }
@@ -852,11 +852,11 @@ test("/pay demo card: no Product or Offer microdata, price and name hooks kept f
 // ---- /about ------------------------------------------------------------------------------------------------------
 
 const ABOUT_COPY = [
-  "The Payment Layer for Humans and AI",
-  "KasGate is non custodial payment infrastructure built on Kaspa so online stores, local merchants, APIs, and autonomous AI agents can accept instant payments without giving up custody of their funds.",
+  "The Payment Layer for Humans and Agents",
+  "KasGate is non custodial payment infrastructure built on Kaspa so online stores, local merchants, APIs, and autonomous agents can accept instant payments without giving up custody of their funds.",
   "Why We Built KasGate",
   "Traditional payment rails charge steep fees, hold payouts, and expose merchants to chargebacks, while most crypto payment tools still ask store owners to trust a custodial middleman. KasGate was built to fix both. Direct KAS payments go straight from buyer to merchant wallet on Kaspa mainnet in seconds, and merchants who prefer USD stability can auto settle into USDC or USDT without KasGate ever holding their funds.",
-  "On the developer side, GateKeeper brings native HTTP 402 pay per call monetization and MCP tooling to Kaspa, letting APIs and AI agents pay for resources programmatically with zero subscriptions or accounts.",
+  "On the developer side, GateKeeper brings native HTTP 402 pay per call monetization and MCP tooling to Kaspa, letting APIs and agents pay for resources programmatically with zero subscriptions or accounts.",
   "About the Founder",
   "Kyle has spent over a decade in crypto and has been an active Kaspa miner, builder, and community member since 2023. Before building KasGate, his background spanned retail and hospitality operations, customer relations, and education, giving him firsthand experience with what everyday merchants actually need at checkout: fast settlement, simple setup, and zero friction.",
 ];
@@ -936,7 +936,7 @@ test("/about: founder portrait exists in public and is non empty", () => {
 test("/about: approved copy verbatim, connect links, no microdata, dash free, no Beta or V2", () => {
   const page = readFileSync(join(root, "app/about/page.tsx"), "utf8");
   for (const copy of ABOUT_COPY) assert.ok(page.includes(copy), "missing approved copy: " + copy.slice(0, 60));
-  assert.match(page, /<h1[^>]*>The Payment Layer for Humans and AI<\/h1>/);
+  assert.match(page, /<h1[^>]*>The Payment Layer for Humans and Agents<\/h1>/);
   assert.ok(page.includes("<span className=\"font-semibold text-zinc-50\">Kyle Fry</span>, Founder of KasGate"));
   for (const href of ["https://x.com/KasGateHQ", "https://x.com/KyleKasGate", "https://github.com/Kasgate/kasgate", "mailto:support@kasgate.app"]) {
     assert.ok(page.includes('"' + href + '"'), "connect link missing " + href);

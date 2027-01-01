@@ -48,7 +48,7 @@ export function StablecoinCheckoutExplainer() {
         )}
       </div>
       <p className="mt-2 max-w-3xl text-sm text-zinc-400">
-        The buyer always pays in KAS via a single-output plain-address Kaspa QR that works with every Kaspa wallet. On a stablecoin rail, a locked fixed-rate quote {IS_TESTNET ? "(simulated on testnet-10) " : ""}turns one buyer transaction into the merchant&apos;s exact USDC or USDT payout on Base, BNB Smart Chain, or Solana (including USDT on Base). There is a 0% on-chain KasGate protocol fee; the locked quote includes conversion, network, and swap liquidity partner costs, and KasGate never custodies funds.
+        The buyer always pays in KAS via a single output plain address Kaspa QR that works with every Kaspa wallet. On a stablecoin rail, a locked fixed rate quote {IS_TESTNET ? "(simulated on testnet-10) " : ""}turns one buyer transaction into the merchant&apos;s exact USDC or USDT payout on Base, BNB Smart Chain, or Solana (including USDT on Base). There is a 0% onchain KasGate protocol fee; the locked quote includes conversion, network, and swap liquidity partner costs, and KasGate never custodies funds.
       </p>
       <p className="mt-4 rounded-lg border border-amber-700/60 bg-amber-950/40 px-3 py-2 text-xs font-medium text-amber-200" data-testnet-caps="">
         Testnet caps: $250 per checkout, $2,500 per merchant per day, $10,000 global per day.
@@ -57,7 +57,7 @@ export function StablecoinCheckoutExplainer() {
       <div className="mt-5 grid min-w-0 gap-6 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
         <div className="min-w-0">
           {breakdown ? <TwoOutputBreakdownView breakdown={breakdown} depositAddress={null} treasuryAddress={null} merchantPayoutUsd={EXAMPLE_USD} asset="USDC / USDT" feeBps={0} /> : null}
-          <p className="mt-2 text-xs text-zinc-500">Example only: $49.99 at 1 KAS = $0.10. Every checkout uses its own live fixed-rate quote (includes conversion, network, and swap liquidity partner costs; 0% on-chain KasGate protocol fee).</p>
+          <p className="mt-2 text-xs text-zinc-500">Example only: $49.99 at 1 KAS = $0.10. Every checkout uses its own live fixed rate quote (includes conversion, network, and swap liquidity partner costs; 0% onchain KasGate protocol fee).</p>
         </div>
         <div className="min-w-0 space-y-4">
           <div>
@@ -76,7 +76,7 @@ export function StablecoinCheckoutExplainer() {
                 <span className="text-amber-300">{HOLD_PROVIDER_STATUSES.join(" / ")}</span>: a KYC/AML review hold by the swap provider; funds stay with the provider until it clears.
               </li>
               <li>
-                <span className="text-orange-300">refunded</span>: the swap did not complete; the KAS goes back to the buyer-owned refund address.
+                <span className="text-orange-300">refunded</span>: the swap did not complete; the KAS goes back to the buyer owned refund address.
               </li>
               <li>
                 <span className="text-orange-300">expired</span>: no valid payment before the quote expired. <span className="text-red-300">failed</span>: the swap could not be completed.

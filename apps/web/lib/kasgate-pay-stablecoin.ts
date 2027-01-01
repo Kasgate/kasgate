@@ -63,7 +63,7 @@ export const CHECKOUT_RAILS: readonly CheckoutRail[] = [
   { id: "base:usdt", label: "USDT on Base", short: "USDT", asset: "USDT", chain: "Base", stablecoin: true, payoutHint: "0x followed by 40 hex characters" },
   { id: "bnb:usdt", label: "USDT on BNB Smart Chain", short: "USDT", asset: "USDT", chain: "BNB Smart Chain", stablecoin: true, payoutHint: "0x followed by 40 hex characters" },
   { id: "solana:usdt", label: "USDT on Solana", short: "USDT", asset: "USDT", chain: "Solana", stablecoin: true, payoutHint: "base58 public key, 32 to 44 characters" },
-  { id: "tron:usdt", label: "USDT on TRC20 (retired)", short: "USDT", asset: "USDT", chain: "TRON (TRC20)", stablecoin: true, payoutHint: "34-character Base58Check T… address" },
+  { id: "tron:usdt", label: "USDT on TRC20 (retired)", short: "USDT", asset: "USDT", chain: "TRON (TRC20)", stablecoin: true, payoutHint: "34 character Base58Check T… address" },
 ];
 
 /** Rails offered in the dashboard selector: Direct KAS and USDC on Base (tron:usdt is retired). */
@@ -130,7 +130,7 @@ export function describeSwapStatus(status: unknown, providerStatus?: unknown): S
   const hold = s === "confirming" && HOLD_PROVIDER_STATUSES.includes(raw);
   const base = { status: s, hold, terminal: TERMINAL_SWAP_STATUSES.includes(s) };
   if (hold) {
-    return { ...base, step: 1, tone: "hold", title: "Verification hold (KYC/AML review)", detail: "The swap provider is reviewing this payment. Funds stay with the provider until the review clears; if it does not, the KAS is refunded to the buyer-owned refund address. No action is needed right now." };
+    return { ...base, step: 1, tone: "hold", title: "Verification hold (KYC/AML review)", detail: "The swap provider is reviewing this payment. Funds stay with the provider until the review clears; if it does not, the KAS is refunded to the buyer owned refund address. No action is needed right now." };
   }
   switch (s) {
     case "created":
@@ -177,7 +177,7 @@ export function formatSompiGrouped(sompi: bigint): string {
 /** Output 2: max(ceil(X * bps / 10_000), min) exactly as app.swap.types.protocol_fee_sompi. */
 export function protocolFeeSompi(swapInputSompi: bigint, feeBps: number = DEFAULT_PROTOCOL_FEE_BPS, feeMinSompi: bigint = DEFAULT_PROTOCOL_FEE_MIN_SOMPI): bigint {
   if (swapInputSompi <= 0n) throw new Error("swap_input_sompi must be positive");
-  if (!Number.isInteger(feeBps) || feeBps < 0) throw new Error("fee bps must be a non-negative integer");
+  if (!Number.isInteger(feeBps) || feeBps < 0) throw new Error("fee bps must be a non negative integer");
   if (feeBps === 0) return 0n; // launch tier: no fee and no Output 2, not the minimum
   const pct = (swapInputSompi * BigInt(feeBps) + 9_999n) / 10_000n;
   return pct >= feeMinSompi ? pct : 0n; // waived below the minimum (under 26.67 KAS at 0.75 %): no Output 2
@@ -273,10 +273,10 @@ export function validatePayoutAddress(rail: StablecoinRailName, input: unknown):
     return ok(input);
   }
   if (rail === "solana:usdt") {
-    if (!isSolanaAddress(input)) return fail("A USDT on Solana payout address is a 32-byte Base58 Solana public key (32 to 44 characters).");
+    if (!isSolanaAddress(input)) return fail("A USDT on Solana payout address is a 32 byte Base58 Solana public key (32 to 44 characters).");
     return ok(input);
   }
-  if (input.length !== 34 || !input.startsWith("T") || !isTronAddress(input)) return fail("A USDT on TRC20 payout address is a 34-character Base58Check T… address with a valid checksum.");
+  if (input.length !== 34 || !input.startsWith("T") || !isTronAddress(input)) return fail("A USDT on TRC20 payout address is a 34 character Base58Check T… address with a valid checksum.");
   return ok(input);
 }
 
@@ -299,8 +299,8 @@ export function validateBuyerRefundAddress(
   if (!mainnet && value.startsWith("kaspa:")) return fail("Mainnet addresses are not accepted: this checkout runs on Kaspa testnet-10 (kaspatest:…).");
   if (mainnet && value.startsWith("kaspatest:")) return fail("Testnet addresses are not accepted: this checkout runs on Kaspa mainnet (kaspa:…).");
   if (!isPayKaspaAddress(value, network)) return fail("Enter a valid " + (mainnet ? "kaspa:" : "kaspatest:") + " address (checksum verified).");
-  if (opts.treasuryAddress && value === opts.treasuryAddress.trim().toLowerCase()) return fail("The refund address must be buyer-owned, never the KasGate treasury.");
-  if (opts.depositAddress && value === opts.depositAddress.trim().toLowerCase()) return fail("The refund address must be buyer-owned, never the swap deposit address.");
+  if (opts.treasuryAddress && value === opts.treasuryAddress.trim().toLowerCase()) return fail("The refund address must be buyer owned, never the KasGate treasury.");
+  if (opts.depositAddress && value === opts.depositAddress.trim().toLowerCase()) return fail("The refund address must be buyer owned, never the swap deposit address.");
   return ok(value);
 }
 
@@ -577,13 +577,13 @@ export const STABLECOIN_ERROR_TEXT: Record<string, string> = {
   swap_circuit_open: "Swap providers are temporarily paused. Try again shortly or pay with Direct KAS.",
   swap_provider_unavailable: "No swap provider is available right now. Try again shortly or pay with Direct KAS.",
   order_not_found: "No such KasGate Pay order for this merchant.",
-  order_not_pending: "Only a pending, non-sandbox Pay order can settle in stablecoins.",
+  order_not_pending: "Only a pending, non sandbox Pay order can settle in stablecoins.",
   settlement_exists: "This Pay order already has a stablecoin settlement.",
   settlement_not_found: "No such stablecoin settlement.",
   settlement_already_paid: "This settlement is already bound to another transaction.",
   settlement_closed: "This settlement is closed.",
   settlement_expired: "This settlement expired.",
-  quote_expired: "The fixed-rate quote expired before the payment arrived. Start a new checkout.",
+  quote_expired: "The fixed rate quote expired before the payment arrived. Start a new checkout.",
   txid_already_used: "This transaction id was already used for another payment.",
   order_already_settled: "This order was already settled another way.",
   payment_not_found: "That transaction was not found on " + SC_NET_NAME + " yet. Check the txid, wait for it to confirm, and try again.",

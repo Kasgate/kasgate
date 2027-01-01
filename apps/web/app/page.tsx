@@ -32,7 +32,7 @@ const PRODUCTS = [
     badge: "LIVE",
     badgeClass: "border-[#6bb5a3] bg-[#6bb5a3] text-[#0a1412]",
     accent: true,
-    body: "Pay per call metering and HTTP 402 micropayments for APIs and AI agents.",
+    body: "Pay per call metering and HTTP 402 micropayments for APIs and agents.",
     href: "/gatekeeper",
     cta: "Explore GateKeeper →",
   },
@@ -42,32 +42,32 @@ const PRODUCTS = [
     badge: "LIVE",
     badgeClass: "border-[#6bb5a3] bg-[#6bb5a3] text-[#0a1412]",
     accent: false,
-    body: "Instant merchant checkout in KAS, USDC, and USDT across Pay Links, In-Person POS, WooCommerce, and Shopify, with direct wallet settlement.",
+    body: "Instant merchant checkout in KAS, USDC, and USDT across Pay Links, In Person POS, WooCommerce, and Shopify, with direct wallet settlement.",
     href: "/pay",
     cta: "Explore KasGate Pay →",
   },
   {
     id: "kasrelay",
-    name: "Kaspa nodes",
+    name: "KasRelay",
     badge: "LIVE",
     badgeClass: "border-[#6bb5a3] bg-[#6bb5a3] text-[#0a1412]",
     accent: false,
-    body: "Per call Kaspa node access with health checks is live via HTTP 402 at the 1.5% Kaspa node fee, with proof of delivery receipts, safe retries and routed discovery for agents.",
+    body: "Per call Kaspa node access with health checks is live via HTTP 402 at the 1.5% KasRelay fee, with proof of delivery receipts, safe retries and routed discovery for agents.",
     href: "/docs/kasrelay",
     cta: "View specs →",
   },
 ] as const;
 
 const FEATURES = [
-  { icon: Zap, title: "60-second, zero-code onboarding", body: "Paste your upstream API URL, set a price in KAS, get a live proxy URL. Your API stays untouched." },
-  { icon: Lock, title: "Non-custodial by design", body: "Each paid call is one Kaspa transaction: your share straight to your address, the 1.0% platform fee to the treasury. We never hold your funds." },
-  { icon: Bot, title: "Built for AI agents", body: "x402-style HTTP 402 handshake plus a public directory and machine-readable manifest that agents can crawl." },
-  { icon: FileSpreadsheet, title: "Tax-ready ledger", body: "Every settlement records KAS and the USD value at settlement. Export a CSV for your accountant in one click." },
-  { icon: Gauge, title: "Live analytics", body: "Daily revenue, per-endpoint breakdowns and a full settlements table with transaction IDs." },
-  { icon: Hexagon, title: "Fast finality on Kaspa", body: "Sub-second blocks mean buyers pay and get a response in a single round trip." },
+  { icon: Zap, title: "60 second, zero code onboarding", body: "Paste your upstream API URL, set a price in KAS, get a live proxy URL. Your API stays untouched." },
+  { icon: Lock, title: "Non custodial by design", body: "Each paid call is one Kaspa transaction: your share straight to your address, the 1.0% platform fee to the treasury. We never hold your funds." },
+  { icon: Bot, title: "Built for agents", body: "x402 style HTTP 402 handshake plus a public directory and machine readable manifest that agents can crawl." },
+  { icon: FileSpreadsheet, title: "Tax ready ledger", body: "Every settlement records KAS and the USD value at settlement. Export a CSV for your accountant in one click." },
+  { icon: Gauge, title: "Live analytics", body: "Daily revenue, per endpoint breakdowns and a full settlements table with transaction IDs." },
+  { icon: Hexagon, title: "Fast finality on Kaspa", body: "Sub second blocks mean buyers pay and get a response in a single round trip." },
   { icon: ShieldCheck, title: IS_TESTNET ? "Private 402 (Testnet 10)" : "Private 402 (Testnet 10 only)", body: "Request and response bodies can be encrypted between buyer and seller, so KasGate only relays ciphertext. Payment headers, amounts and timing stay visible.", href: "/docs/private-402" },
-  { icon: Layers, title: "ZK receipts trial (research)", body: "A research trial that commits a batch of receipts to one Merkle root with a zero-knowledge proof, so far verified in a local dry run (not broadcast). Payments and receipts work the same without it.", href: "/docs/zk-receipts" },
-  { icon: Activity, title: IS_TESTNET ? "GateKeeper (testnet)" : "GateKeeper", body: IS_TESTNET ? "KasGate's native testnet-10 AI agent: paid Kaspa L1 intelligence endpoints, autonomous smart routing, MCP tools, and a 24/7 public canary." : "KasGate's native AI agent: paid Kaspa L1 intelligence endpoints, autonomous smart routing, MCP tools, and a 24/7 public canary.", href: "/gatekeeper" },
+  { icon: Layers, title: "ZK receipts trial (research)", body: "A research trial that commits a batch of receipts to one Merkle root with a zero knowledge proof, so far verified in a local dry run (not broadcast). Payments and receipts work the same without it.", href: "/docs/zk-receipts" },
+  { icon: Activity, title: IS_TESTNET ? "GateKeeper (testnet)" : "GateKeeper", body: IS_TESTNET ? "KasGate's native testnet-10 agent: paid Kaspa L1 intelligence endpoints, autonomous smart routing, MCP tools, and a 24/7 public canary." : "KasGate's native agent: paid Kaspa L1 intelligence endpoints, autonomous smart routing, MCP tools, and a 24/7 public canary.", href: "/gatekeeper" },
 ] as const;
 
 export default async function LandingPage() {
@@ -87,7 +87,7 @@ export default async function LandingPage() {
         <section className="mx-auto max-w-6xl px-4 pb-5 pt-5 text-center sm:pb-10 sm:pt-14" data-home-hero="">
           <NetworkPill />
           <h1 className="mx-auto mt-3 max-w-4xl text-3xl font-bold tracking-tight text-zinc-50 sm:mt-6 sm:text-6xl">
-            <span className="hidden sm:block">Non-Custodial Payments &amp; Pay-Per-Call APIs for Kaspa</span>
+            <span className="hidden sm:block">Non Custodial Payments &amp; Pay Per Call APIs for Kaspa</span>
             <span className="sm:hidden">Non Custodial Payments &amp; Pay Per Call APIs for Kaspa</span>
           </h1>
           <p className="mx-auto mt-3 max-w-2xl text-sm text-zinc-400 sm:mt-6 sm:text-lg" data-hero-subhead="">
@@ -221,7 +221,7 @@ export default async function LandingPage() {
         </section>
       </div>
 
-      <section className="mx-auto max-w-6xl px-4 pb-12 sm:pb-16" aria-label="AI agent discovery">
+      <section className="mx-auto max-w-6xl px-4 pb-12 sm:pb-16" aria-label="Agent discovery">
         <AiAgentsDiscovery siteUrl={publicSiteUrl} gatewayUrl={publicGatewayUrl} />
       </section>
 
@@ -294,7 +294,7 @@ export default async function LandingPage() {
                 <dd className="mt-0.5 hidden text-xs text-zinc-500 sm:mt-1 sm:block">Direct L1 from the 0.6 KAS minimum</dd>
               </div>
               <div className="min-w-0 px-2 py-3 text-center sm:px-6 sm:py-5" data-fee="kasrelay">
-                <dt className="text-[11px] font-medium text-zinc-300 sm:text-sm">Kaspa nodes:</dt>
+                <dt className="text-[11px] font-medium text-zinc-300 sm:text-sm">KasRelay:</dt>
                 <dd className="mt-0.5 font-mono text-sm font-bold text-zinc-300 sm:mt-1 sm:text-2xl" data-fee-kasrelay="">
                   1.5%
                 </dd>
@@ -331,10 +331,10 @@ function PayForReal() {
     <div className="card flex flex-col p-5 text-left sm:p-6">
       <div className="flex items-center gap-2">
         <span className="badge border-zinc-700 bg-zinc-900 font-mono text-zinc-300">wallet</span>
-        <span className="font-mono text-xs text-zinc-500">on-chain payment</span>
+        <span className="font-mono text-xs text-zinc-500">onchain payment</span>
       </div>
       <h2 className="mt-3 text-xl font-semibold text-zinc-50">Pay for real with KasWare</h2>
-      <p className="mt-1.5 text-sm text-zinc-400">Connect a wallet and settle a call on-chain: your share to the merchant, the fee to the treasury, in one transaction.</p>
+      <p className="mt-1.5 text-sm text-zinc-400">Connect a wallet and settle a call onchain: your share to the merchant, the fee to the treasury, in one transaction.</p>
       <ol className="mt-4 space-y-3">
         {PAY_STEPS.map((step, index) => (
           <li key={step.title} className="flex gap-3">

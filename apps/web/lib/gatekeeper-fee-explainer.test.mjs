@@ -122,7 +122,7 @@ test("GateKeeper docs and llms-full.txt describe optional vault or prepaid payme
   }
   const homepage = read("app/page.tsx");
   assertNoVaultClaim("homepage", homepage);
-  assert.ok(homepage.includes('body: "Pay per call metering and HTTP 402 micropayments for APIs and AI agents."'), "homepage GateKeeper description");
+  assert.ok(homepage.includes('body: "Pay per call metering and HTTP 402 micropayments for APIs and agents."'), "homepage GateKeeper description");
   assertNoVaultClaim("homepage how it works", read("components/how-it-works-switcher.tsx"));
   assertNoVaultClaim("docs catalog", read("lib/docs-catalog.ts"));
 });
@@ -153,7 +153,7 @@ test("homepage how it works switcher shows the vault tab on Testnet only", () =>
       assert.ok(html.includes('data-how-tab="vault"'));
       assert.ok(html.includes('role="tabpanel"'));
     } else {
-      assert.doesNotMatch(html, /data-how-tab|role="tablist"|role="tab"|role="tabpanel"|Micro-Call Vault|vault/i);
+      assert.doesNotMatch(html, /data-how-tab|role="tablist"|role="tab"|role="tabpanel"|Micro[- ]Call Vault|vault/i);
       assert.ok(html.includes("Direct L1 Call"));
       assert.equal((html.match(/data-how-step=/g) || []).length, 3);
     }

@@ -345,7 +345,7 @@ function MerchantStep({ onDone, path, guidedReturnPath = null }: { onDone: (crea
         },
       });
       setOtpStep("verify");
-      setEmailNotice(res.message || "If that email can be used, a 6-digit code has been sent.");
+      setEmailNotice(res.message || "If that email can be used, a 6 digit code has been sent.");
     } catch (err) {
       setEmailError(errorMessage(err));
     } finally {
@@ -356,7 +356,7 @@ function MerchantStep({ onDone, path, guidedReturnPath = null }: { onDone: (crea
   async function verifyEmailOtp(e: React.FormEvent) {
     e.preventDefault();
     if (!/^[0-9]{6}$/.test(otpCode.trim())) {
-      setEmailError("Enter the 6-digit code from your email.");
+      setEmailError("Enter the 6 digit code from your email.");
       return;
     }
     setEmailBusy(true);
@@ -552,12 +552,12 @@ function MerchantStep({ onDone, path, guidedReturnPath = null }: { onDone: (crea
               </div>
               <button type="submit" className="btn-primary" disabled={emailBusy}>
                 <Mail className="h-4 w-4" aria-hidden />
-                {emailBusy ? "Sending code..." : "Send 6-digit code"}
+                {emailBusy ? "Sending code..." : "Send 6 digit code"}
               </button>
             </form>
           ) : (
             <form className="space-y-4" onSubmit={(e) => void verifyEmailOtp(e)}>
-              <Field label="6-digit verification code" htmlFor="onboard-otp-code">
+              <Field label="6 digit verification code" htmlFor="onboard-otp-code">
                 <input
                   id="onboard-otp-code"
                   className="input font-mono tracking-widest"
@@ -625,7 +625,7 @@ function MerchantStep({ onDone, path, guidedReturnPath = null }: { onDone: (crea
             label="Kaspa payout address"
             htmlFor="kaspa-address"
             error={touched && address.trim() !== "" && !addressCheck.ok ? addressCheck.error : null}
-            hint={`Must start with "${ADDRESS_PREFIX}" on ${NETWORK_LABEL}. Payments land here directly on-chain; you will sign a message to prove you own it.`}
+            hint={`Must start with "${ADDRESS_PREFIX}" on ${NETWORK_LABEL}. Payments land here directly onchain; you will sign a message to prove you own it.`}
           >
             <input
               id="kaspa-address"

@@ -45,14 +45,14 @@ test("homepage: the free-trial demo card and its testnet-10 explorer link render
   assert.ok(card.includes("Try it now, no wallet") && card.includes("See a real settlement on the testnet-10 explorer"));
 });
 
-test("USDC on Base checkout copy names the live fixed-rate quoted spread, never a hardcoded 2% cap", () => {
+test("USDC on Base checkout copy names the live fixed rate quoted spread, never a hardcoded 2% cap", () => {
   for (const p of ["lib/kasgate-pay-auto-js.ts", "components/stablecoin-views.tsx"]) {
     const s = src(p);
     assert.ok(!s.includes("at most 2%") && !/max \{SWAP_SPREAD_BUFFER_BPS/.test(s), p);
   }
   const auto = src("lib/kasgate-pay-auto-js.ts");
-  assert.ok(auto.includes('bps === null ? "Set by the live fixed-rate quote"'));
-  assert.ok(auto.includes("the swap spread from the live fixed-rate quote is inside output 1"));
+  assert.ok(auto.includes('bps === null ? "Set by the live fixed rate quote"'));
+  assert.ok(auto.includes("the swap spread from the live fixed rate quote is inside output 1"));
 });
 
 test("dashboard endpoint cards can shrink below their content width on narrow screens", () => {

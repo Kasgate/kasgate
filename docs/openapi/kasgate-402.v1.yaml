@@ -1544,9 +1544,9 @@ paths:
       operationId: getFeeSchedule
       summary: Get the fee schedule
       description: 'The public fee schedule. On every network, standard HTTP 402 endpoints always charge 1.0 %,
-        rounded up to a whole sompi, with a minimum fee of 0.2 KAS. Kaspa node endpoints charge 1.5 % with the same minimum.
+        rounded up to a whole sompi, with a minimum fee of 0.2 KAS. KasRelay charges 1.5 % with the same minimum.
         An absent X-KasGate-Fee-Version header, or the value 1 or 2, returns a challenge with extra.feeVersion = 2
-        and extra.feeBps (100 for standard endpoints, 150 for Kaspa node endpoints); its response carries X-KasGate-Fee-Version: 2.
+        and extra.feeBps (100 for standard endpoints, 150 for KasRelay); its response carries X-KasGate-Fee-Version: 2.
         Any other header value is refused with 400 unsupported_fee_version.'
       security: []
       responses:
@@ -3620,7 +3620,7 @@ paths:
           content:
             application/json:
               schema:
-                type: object
+                $ref: '#/components/schemas/ApiError'
         '503':
           description: service_unavailable
           content:
@@ -4767,8 +4767,7 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                additionalProperties: true
+                $ref: '#/components/schemas/ApiError'
         '422':
           description: invalid_query
           content:
@@ -4788,15 +4787,13 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                additionalProperties: true
+                $ref: '#/components/schemas/ApiError'
         '503':
           description: rate limit store unavailable, or endpoint circuit broken
           content:
             application/json:
               schema:
-                type: object
-                additionalProperties: true
+                $ref: '#/components/schemas/ApiError'
         '504':
           description: upstream_timeout
           content:
@@ -5421,12 +5418,7 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  detail:
-                    type: string
-                required:
-                - detail
+                $ref: '#/components/schemas/ApiError'
   /v1/invoice-swaps/config:
     get:
       tags:
@@ -6275,15 +6267,30 @@ components:
   schemas:
     ApiError:
       type: object
-      description: 'Generic error body: a machine-readable code and a human message.'
+      description: 'Generic error body: a machine-readable code and a human message. If the error has no code, the body contains
+        only a detail message.'
       properties:
         error:
           type: string
         message:
           type: string
-      required:
-      - error
+        detail:
+          type: string
+          description: Error description returned by the framework or a middleware.
       additionalProperties: true
+      if:
+        required:
+        - error
+      then:
+        required:
+        - error
+      else:
+        required:
+        - detail
+        properties:
+          detail:
+            type: string
+        maxProperties: 1
     BuyerCreditStatus:
       properties:
         merchant_id:
@@ -6638,10 +6645,25 @@ components:
         price_sompi:
           type: integer
           description: only for the channel's own buyer_pubkey
-      required:
-      - error
-      - message
+        detail:
+          type: string
+          description: Error description returned by the framework or a middleware.
       additionalProperties: false
+      description: Error response. If the error has no code, the body contains only a detail message.
+      if:
+        required:
+        - error
+      then:
+        required:
+        - error
+        - message
+      else:
+        required:
+        - detail
+        properties:
+          detail:
+            type: string
+        maxProperties: 1
     ChannelLatestRead:
       properties:
         channel:
@@ -7679,7 +7701,7 @@ components:
         ``amount_sompi`` is the merchant output only; ``facilitator_fee.sompi`` is the exact KasGate fee for the offer total
 
         ``amount_sompi + facilitator_fee.sompi``: 1% of the total, rounded up to a whole sompi, with a minimum of
-        0.2 KAS (Kaspa node endpoints: 1.5%). The total is at least
+        0.2 KAS (KasRelay endpoints: 1.5%). The total is at least
 
         ``3 * MIN_OUTPUT_SOMPI`` (0.6 KAS).'
       properties:
@@ -8916,7 +8938,24 @@ components:
           - string
           - 'null'
         fiat_currency:
-          description: USD (default).
+          description: 'Currency of the price: USD, EUR, GBP, CAD, AUD, JPY, CHF, NZD, SGD, HKD, SEK, NOK, DKK or RON. Default: USD.'
+          default: USD
+          enum:
+          - USD
+          - EUR
+          - GBP
+          - CAD
+          - AUD
+          - JPY
+          - CHF
+          - NZD
+          - SGD
+          - HKD
+          - SEK
+          - NOK
+          - DKK
+          - RON
+          - null
           type:
           - string
           - 'null'
@@ -8979,7 +9018,23 @@ components:
           - string
           - 'null'
         fiat_currency:
-          description: USD (default).
+          description: 'Currency of the price: USD, EUR, GBP, CAD, AUD, JPY, CHF, NZD, SGD, HKD, SEK, NOK, DKK or RON. New payment links use USD when omitted.'
+          enum:
+          - USD
+          - EUR
+          - GBP
+          - CAD
+          - AUD
+          - JPY
+          - CHF
+          - NZD
+          - SGD
+          - HKD
+          - SEK
+          - NOK
+          - DKK
+          - RON
+          - null
           type:
           - string
           - 'null'
@@ -9200,7 +9255,7 @@ components:
       description: 'Metadata specific to the scheme and locked into the challenge. kasUsdRate and quotedAt (both or neither)
         are present on USD priced quotes. feeVersion and feeBps (both or neither) are present on every newly issued
         challenge on every network. The gateway always issues feeVersion = 2, with feeBps = 100 for standard
-        endpoints and 150 for Kaspa node endpoints.
+        endpoints and 150 for KasRelay.
         Clients validate feeBps and refuse a challenge outside 0..150.'
       minProperties: 2
       properties:
@@ -9240,7 +9295,7 @@ components:
           type: object
         kasrelay:
           additionalProperties: true
-          description: Live Kaspa node rate (1.5 % of metered spend, minimum fee output 0.2 KAS).
+          description: Live KasRelay rate (1.5 % of metered spend, minimum fee output 0.2 KAS).
           type: object
         min_vault_close_sompi:
           type: integer
@@ -10546,7 +10601,7 @@ components:
         response_bytes:
           type: integer
           minimum: 0
-          description: Exact response body byte count (present on Kaspa node proof-of-delivery receipts)
+          description: Exact response body byte count (present on KasRelay kaspa-node proof-of-delivery receipts)
         response_sha256:
           type: string
           pattern: ^[0-9a-f]{64}$
@@ -10973,10 +11028,10 @@ components:
       - type
     X402ErrorBody:
       additionalProperties: false
-      description: Error body. On a 402 it also lists every way to pay in accepts[] (the same terms as the PAYMENT-REQUIRED
-        header, then the k402 kaspa-utxo offer, the kaspa-exact-v2 'exact' entry, and the prepaid / channel offers); k402
-        is set when a k402 offer is present. A rejected channel voucher is error=channel_payment_rejected with a reason and
-        the channel offer.
+      description: Error body. On a 402 it also lists every way to pay in accepts[] (the same terms as the PAYMENT-REQUIRED header,
+        then the k402 kaspa-utxo offer, the kaspa-exact-v2 'exact' entry, and the prepaid / channel offers); k402 is set when a
+        k402 offer is present. A rejected channel voucher is error=channel_payment_rejected with a reason and the channel offer.
+        If the error has no code, the body contains only a detail message.
       properties:
         error:
           enum:
@@ -11065,10 +11120,24 @@ components:
         reason:
           type: string
           description: 'Only with error=channel_payment_rejected: the machine-readable rejection reason.'
-      required:
-      - error
-      - message
+        detail:
+          type: string
+          description: Error description returned by the framework or a middleware.
       type: object
+      if:
+        required:
+        - error
+      then:
+        required:
+        - error
+        - message
+      else:
+        required:
+        - detail
+        properties:
+          detail:
+            type: string
+        maxProperties: 1
     ZkReceiptBatchProof:
       type: object
       description: 'OFFLINE research artifact (research/zk-receipts, Phase 4A PR 8, Kaspa Testnet-10 trial). NOT served by
@@ -12081,7 +12150,8 @@ components:
       additionalProperties: false
     InvoiceSwapErrorBody:
       type: object
-      description: Machine readable error returned by invoice swap endpoints.
+      description: Machine readable error returned by invoice swap endpoints. If the error has no code, the body contains only a
+        detail message.
       properties:
         error:
           type: string
@@ -12090,11 +12160,34 @@ components:
           type: string
           description: Human readable error message. For amount_out_of_range, includes the active amount limits.
         detail:
-          $ref: '#/components/schemas/InvoiceSwapAmountLimitDetail'
-      required:
-      - error
-      - message
+          type:
+          - string
+          - object
+          description: Error description, or structured details about the original error.
       additionalProperties: false
+      if:
+        required:
+        - error
+      then:
+        required:
+        - error
+        - message
+      allOf:
+      - if:
+          required:
+          - detail
+          - error
+        then:
+          properties:
+            detail:
+              $ref: '#/components/schemas/InvoiceSwapAmountLimitDetail'
+      else:
+        required:
+        - detail
+        properties:
+          detail:
+            type: string
+        maxProperties: 1
     InvoiceSwapAmountLimitDetail:
       type: object
       description: Active amount limits returned with amount_out_of_range errors. Default maximum invoice payment is 250 USD.

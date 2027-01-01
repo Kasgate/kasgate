@@ -77,7 +77,7 @@ export function ItemizedReceipt({ receipt, raw, title = "Itemized receipt", test
           </span>
         ) : null}
         <span className={"badge " + (receipt.proof.signed ? "border-kas-800 bg-kas-900/30 text-kas-300" : "border-amber-800 bg-amber-950/40 text-amber-300")}>
-          {receipt.proof.signed ? "Gateway-signed: verify server-side" : "Unsigned"}
+          {receipt.proof.signed ? "Gateway signed: verify server side" : "Unsigned"}
         </span>
         <span className="badge border-zinc-700 bg-zinc-900 font-mono text-zinc-400">{receipt.network}</span>
       </div>

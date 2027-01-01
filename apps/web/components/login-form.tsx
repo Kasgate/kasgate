@@ -31,7 +31,7 @@ export function LoginForm() {
 
   return (
     <div className="card space-y-5 p-5 sm:p-6">
-      <div className="grid grid-cols-3 gap-1.5 sm:gap-2" role="tablist" aria-label="Sign-in method">
+      <div className="grid grid-cols-3 gap-1.5 sm:gap-2" role="tablist" aria-label="Sign in method">
         <button
           type="button"
           role="tab"
@@ -128,7 +128,7 @@ function EmailLogin() {
         },
       });
       setStep("verify");
-      setNotice(res.message || "If that email can be used, a 6-digit code has been sent.");
+      setNotice(res.message || "If that email can be used, a 6 digit code has been sent.");
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -140,7 +140,7 @@ function EmailLogin() {
     e.preventDefault();
     const cleanedCode = code.trim();
     if (!/^[0-9]{6}$/.test(cleanedCode)) {
-      setError("Enter the 6-digit code sent to your email.");
+      setError("Enter the 6 digit code sent to your email.");
       return;
     }
     setBusy(true);
@@ -168,7 +168,7 @@ function EmailLogin() {
   return (
     <div className="space-y-4">
       <p className="text-sm text-zinc-400">
-        Sign in or create a store account with a 6-digit email code. No crypto wallet needed to get started.
+        Sign in or create a store account with a 6 digit email code. No crypto wallet needed to get started.
       </p>
       <ErrorBanner message={error} />
       {notice ? (
@@ -207,15 +207,15 @@ function EmailLogin() {
           </Field>
           <button type="submit" className="btn-primary w-full" disabled={busy}>
             <Mail className="h-4 w-4" aria-hidden />
-            {busy ? "Sending code..." : "Send 6-digit code"}
+            {busy ? "Sending code..." : "Send 6 digit code"}
           </button>
         </form>
       ) : (
         <form className="space-y-4" onSubmit={(e) => void verifyCode(e)}>
           <p className="text-xs text-zinc-400">
-            Enter the 6-digit code sent to <span className="font-mono text-zinc-200">{email}</span>.
+            Enter the 6 digit code sent to <span className="font-mono text-zinc-200">{email}</span>.
           </p>
-          <Field label="6-digit code" htmlFor="login-otp-code">
+          <Field label="6 digit code" htmlFor="login-otp-code">
             <input
               id="login-otp-code"
               className="input font-mono text-base tracking-widest"
@@ -367,7 +367,7 @@ function PasskeyLogin({ onFallbackToEmail }: { onFallbackToEmail: () => void }) 
         <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 p-3 text-xs text-amber-200">
           This browser does not support WebAuthn Passkeys.{" "}
           <button type="button" className="underline" onClick={onFallbackToEmail}>
-            Sign in with a 6-digit Email code
+            Sign in with a 6 digit Email code
           </button>{" "}
           instead.
         </div>
@@ -418,7 +418,7 @@ function WalletLogin() {
   return (
     <div className="space-y-4">
       <p className="text-sm text-zinc-400">
-        Prove you own your Kaspa payout address by signing a one-time message. Nothing is spent, your private key never leaves the wallet, and your API key is not changed.
+        Prove you own your Kaspa payout address by signing a one time message. Nothing is spent, your private key never leaves the wallet, and your API key is not changed.
       </p>
       <WalletProofPanel
         purpose="login"

@@ -10,5 +10,10 @@ export async function GET(_request: Request, context: Context): Promise<Response
   const { slug } = await context.params;
   const normalized = normalizeLinkSlug(slug);
   if (!normalized) return opsError("Invalid payment link slug.", 400, "invalid_slug");
-  return proxyPayOpsJson("/v1/pay/links/public/" + encodeURIComponent(normalized), {});
+  const response = await proxyPayOpsJson("/v1/pay/links/public/" + encodeURIComponent(normalized), {});
+  // The public demo entry may have no payment link. Answer with no content so the browser does not log a 404.
+  if (normalized === "demo" && response.status === 404) {
+    return new Response(null, { status: 204, headers: { "Cache-Control": "no-store" } });
+  }
+  return response;
 }

@@ -1035,7 +1035,7 @@ test("apps/web: Kaspa checkout QR toggle supports Amount QR and Plain address QR
 // ---------------------------------------------------------------- instant "Payment received on Kaspa" (1-output USDC checkout)
 
 const KAS_RECEIVED_TITLE = "Payment received on Kaspa";
-const KAS_RECEIVED_SUB = "Your KAS payment is confirmed on-chain. USDC is settling to the merchant in the background (about 2 to 3 min). You can safely close this window.";
+const KAS_RECEIVED_SUB = "Your KAS payment is confirmed onchain. USDC is settling to the merchant in the background (about 2 to 3 min). You can safely close this window.";
 const L1_TXID = "7c1e9a4b2d6f8e0a3c5b7d9f1e3a5c7b9d1f3e5a7c9b1d3f5e7a9c1b3d5f7e9a";
 
 /** Drives a live 1-output USDC checkout up to the open settlement; /sync answers come from `syncState`. */
@@ -1257,7 +1257,7 @@ test("auto.js: modal header and footer carry the official KasGate mark", () => {
   assert.equal(lockups.length, 1);
   assertOfficialKasGateMark(kasgateMarks(lockups[0])[0]);
   assert.match(lockups[0].textContent, /Powered by KasGate/);
-  assert.match(foot.textContent, /Non-custodial/);
+  assert.match(foot.textContent, /Non custodial/);
   api.close();
 });
 

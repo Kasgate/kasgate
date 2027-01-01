@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+from collections.abc import Callable, Coroutine
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Final
 from uuid import UUID
@@ -11,6 +12,7 @@ from uuid import UUID
 import httpx
 from fastapi import APIRouter, Depends, Header, Request, Response, status
 from fastapi.responses import JSONResponse
+from fastapi.routing import APIRoute
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -41,7 +43,30 @@ from app.swap.oracle import GatewayRateOracleFeed, MultiSourceOracleFeed
 from app.swap.types import OracleQuote, SwapError
 from app.swap.verifier import NodeBuyerTxVerifier
 
-router = APIRouter(prefix="/v1/invoice-swaps", tags=["invoice-swaps"])
+
+class InvoiceSwapRoute(APIRoute):
+    """Reject new invoice swaps when the feature is off, before reading or validating the body."""
+
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+        original = super().get_route_handler()
+        creates = "POST" in (self.methods or set()) and self.path in (
+            "/v1/invoice-swaps/quotes",
+            "/v1/invoice-swaps/payments",
+        )
+
+        async def handler(request: Request) -> Response:
+            if creates:
+                settings = get_settings()
+                if not settings.invoice_swaps_active or settings.invoice_swaps_kill_switch:
+                    return _error_response(
+                        InvoiceSwapError("payment_unavailable", "Invoice swaps are currently unavailable.", 503)
+                    )
+            return await original(request)
+
+        return handler
+
+
+router = APIRouter(prefix="/v1/invoice-swaps", tags=["invoice-swaps"], route_class=InvoiceSwapRoute)
 
 DbSession = Annotated[AsyncSession, Depends(get_db_session)]
 

@@ -266,7 +266,7 @@ export function SellerListingWizard({ initialSignedIn }: { initialSignedIn: bool
             label="Public API URL"
             htmlFor={`${uid}-url`}
             error={show1("upstreamUrl")}
-            hint="The HTTPS address KasGate forwards paid calls to, for example https://api.example.com/v1/forecast"
+            hint="The HTTPS address KasGate sends paid requests to, for example https://api.example.com/v1/forecast"
           >
             <input
               id={`${uid}-url`}
@@ -323,9 +323,9 @@ export function SellerListingWizard({ initialSignedIn }: { initialSignedIn: bool
             />
           </Field>
           <details className="rounded-lg border border-zinc-800 bg-zinc-950/60 p-3">
-            <summary className="cursor-pointer text-sm text-zinc-300">Secret upstream header (optional)</summary>
+            <summary className="cursor-pointer text-sm text-zinc-300">Secret header your API checks (optional)</summary>
             <p className="mt-2 text-xs text-zinc-500">
-              If your API needs its own key, add it here. It is stored encrypted on the gateway and added to forwarded calls, so buyers never see it.
+              If your API needs its own key, add it here. It is stored encrypted and sent with each paid request to your API, so buyers never see it.
             </p>
             <div className="mt-3 grid gap-4 sm:grid-cols-2">
               <Field label="Header name" htmlFor={`${uid}-hn`} error={show1("header")}>
@@ -498,7 +498,7 @@ export function SellerListingWizard({ initialSignedIn }: { initialSignedIn: bool
             </p>
           </div>
           <div>
-            <span className="label">Live paid proxy URL</span>
+            <span className="label">Your paid endpoint URL</span>
             <div className="flex min-w-0 items-center gap-2">
               <code className="min-w-0 flex-1 overflow-x-auto rounded border border-zinc-800 bg-zinc-950 px-2 py-1.5 font-mono text-xs text-zinc-300">
                 {created.proxy_url || proxyUrlFor(gatewayOrigin, created.slug)}

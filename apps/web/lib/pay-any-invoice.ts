@@ -35,7 +35,7 @@ export const NO_KASGATE_FEE_NOTICE = "KasGate adds no fee to this payment.";
 
 /** The Swap spread note exactly as published on /legal/fees. */
 export const SWAP_SPREAD_NOTE =
-  "Stablecoin (USDC / USDT) payouts only, via our swap liquidity partner. The spread is inside the swap deposit. The locked fixed-rate quote includes conversion, network and swap liquidity partner costs, and the exact KAS sent and the exact stablecoin received are shown before you confirm.";
+  "Stablecoin (USDC / USDT) payouts only, via our swap liquidity partner. The spread is inside the swap deposit. The locked fixed rate quote includes conversion, network and swap liquidity partner costs, and the exact KAS sent and the exact stablecoin received are shown before you confirm.";
 export { SWAP_SPREAD_LABEL };
 
 export type InvoiceChain = "base" | "bnb" | "solana";

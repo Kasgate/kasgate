@@ -555,3 +555,33 @@ def test_mainnet_defaults_off_and_openapi_byte_identical() -> None:
         "/v1/invoice-swaps/payments/{payment_id}/cancel:",
     ):
         assert path in text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["/v1/invoice-swaps/quotes", "/v1/invoice-swaps/payments"])
+@pytest.mark.parametrize("body", [None, {}, "malformed"])
+@pytest.mark.parametrize("switch", ["disabled", "kill_switch"])
+async def test_disabled_invoice_swaps_return_503_before_body_validation(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch, path: str, body: Any, switch: str
+) -> None:
+    settings = get_settings()
+    if switch == "disabled":
+        off = settings.model_copy(update={"invoice_swaps_enabled": False})
+    else:
+        off = settings.model_copy(update={"invoice_swaps_enabled": True, "invoice_swaps_kill_switch": True})
+    monkeypatch.setattr("app.invoice_swaps_routes.get_settings", lambda: off)
+    headers = {"Content-Type": "application/json"}
+    if body is None:
+        content = b""
+    elif body == "malformed":
+        content = b"{"
+    else:
+        content = json.dumps(body).encode()
+    resp = await client.post(path, content=content, headers=headers)
+    assert resp.status_code == 503, resp.text
+    assert resp.json() == {"error": "payment_unavailable", "message": "Invoice swaps are currently unavailable."}
+
+    on = settings.model_copy(update={"invoice_swaps_enabled": True, "invoice_swaps_kill_switch": False})
+    monkeypatch.setattr("app.invoice_swaps_routes.get_settings", lambda: on)
+    resp = await client.post(path, content=content, headers=headers)
+    assert resp.status_code == 422, resp.text

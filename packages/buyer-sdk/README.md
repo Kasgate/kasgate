@@ -24,7 +24,7 @@ on `kaspa:testnet-10`, never on `kaspa:mainnet`.
 
 ## CONTRACT v2.x behaviour
 
-- **Fee split.** `fee = max(ceil(total * 100 / 10_000), min_output_sompi)` for standard endpoints (legacy fee version 1 on Testnet 10 and Kaspa node endpoints use `150` instead of `100`), `merchant = total - fee`, and the merchant
+- **Fee split.** `fee = max(ceil(total * 100 / 10_000), min_output_sompi)` for standard endpoints (legacy fee version 1 on Testnet 10 and KasRelay endpoints use `150` instead of `100`), `merchant = total - fee`, and the merchant
   output must be at least `2 * min_output_sompi`. The floor comes from the gateway manifest (`/v1/directory`) with the
   contract default of 20_000_000 as fallback, so the minimum price is 60_000_000 sompi (0.6 KAS).
 - **Nonce binding.** The signed transaction carries the payload `b"kasgate:v1:" + nonce`

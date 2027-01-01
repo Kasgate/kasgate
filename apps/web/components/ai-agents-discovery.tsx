@@ -11,7 +11,7 @@ export interface AiAgentsDiscoveryProps {
 }
 
 /**
- * Reusable "For AI Agents" discovery block shared by / and /docs.
+ * Reusable "For Agents" discovery block shared by / and /docs.
  * Surfaces machine-readable discovery endpoints (/llms.txt, /openapi.json) and a live HTTP 402 curl probe
  * with one-click copy buttons.
  */
@@ -29,7 +29,7 @@ export function AiAgentsDiscovery({ siteUrl, gatewayUrl, className = "" }: AiAge
     {
       id: "llms",
       label: "llms.txt",
-      hint: "Plain-text site map, routes, and fee rules for LLM crawlers",
+      hint: "Plain text site map, routes, and fee rules for LLM crawlers",
       value: llmsUrl,
       href: "/llms.txt",
       copyLabel: "Copy URL",
@@ -37,7 +37,7 @@ export function AiAgentsDiscovery({ siteUrl, gatewayUrl, className = "" }: AiAge
     {
       id: "openapi",
       label: "OpenAPI 3.1",
-      hint: "Machine-readable schema for client codegen and tool calls",
+      hint: "Machine readable schema for client codegen and tool calls",
       value: openApiUrl,
       href: "/openapi.json",
       copyLabel: "Copy URL",
@@ -63,7 +63,7 @@ export function AiAgentsDiscovery({ siteUrl, gatewayUrl, className = "" }: AiAge
           <div className="flex items-center gap-2">
             <Bot className="h-5 w-5 flex-none text-kas-400" aria-hidden />
             <h2 id="ai-agents-discovery-heading" className="text-lg font-semibold text-zinc-50">
-              For AI Agents
+              For Agents
             </h2>
           </div>
           <p className="mt-1 text-sm text-zinc-400">

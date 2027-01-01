@@ -9,8 +9,8 @@ import { pageMetadata } from "@/lib/seo";
 
 export const metadata: Metadata = pageMetadata({ title: IS_TESTNET ? "Covenant upgrades (Testnet)" : "Covenant upgrades (Testnet 10 only)",
   description: IS_TESTNET
-    ? "Streaming micro-call vaults, Kaspa node staking vaults and covenant-bound KAS compute-credit vouchers on Kaspa testnet-10. KAS only, non-custodial."
-    : "Streaming micro-call vaults, Kaspa node staking vaults and covenant bound KAS compute credit vouchers. Available on Kaspa Testnet 10 only until Mainnet covenant activation. KAS only, non custodial.", path: "/docs/covenants" });
+    ? "Streaming micro call vaults, KasRelay node staking vaults and covenant bound KAS compute credit vouchers on Kaspa testnet-10. KAS only, non custodial."
+    : "Streaming micro call vaults, KasRelay node staking vaults and covenant bound KAS compute credit vouchers. Available on Kaspa Testnet 10 only until Mainnet covenant activation. KAS only, non custodial.", path: "/docs/covenants" });
 
 /** Rendered per request (the gateway fetch inside keeps a one minute data cache), so a build never bakes in fallback values. */
 export const dynamic = "force-dynamic";
@@ -191,7 +191,7 @@ function stakingExample(f: Facts): string {
     "# Read one stake and its state",
     "curl -s " + GATEWAY + "/v1/covenants/staking/<vault_id>",
     "",
-    "# Submit an equivocation proof: two different payloads signed by the node for one epoch (32-byte hashes, 64-byte signatures)",
+    "# Submit an equivocation proof: two different payloads signed by the node for one epoch (32 byte hashes, 64 byte signatures)",
     "curl -s -X POST " + GATEWAY + "/v1/covenants/staking/<vault_id>/slash-proof \\",
     JSON_HEADER,
     '  -d \'{"epoch_hash":"' + PUBKEY + '","payload_a":"' + PUBKEY + '","payload_b":"' + PUBKEY + '","sig_a":"' + SIG + '","sig_b":"' + SIG + "\"}'",
@@ -206,12 +206,12 @@ function voucherExample(f: Facts): string {
     JSON_HEADER,
     '  -d \'{"issuer_pubkey":"' + PUBKEY + '","holder_pubkey":"' + PUBKEY + '","seller_pubkey":"' + PUBKEY + '","covenant_id":"' + PUBKEY + '","amount_sompi":300000000,"issuer_sig":"' + SIG + "\"}'",
     "",
-    "# The holder delegates up to cap_sompi to exactly one sub-agent (a single delegation, no hop counter)",
+    "# The holder delegates up to cap_sompi to exactly one sub agent (a single delegation, no hop counter)",
     "curl -s -X POST " + GATEWAY + "/v1/covenants/vouchers/<voucher_id>/transfer \\",
     JSON_HEADER,
     '  -d \'{"sub_agent_pubkey":"' + PUBKEY + '","cap_sompi":100000000,"holder_sig":"' + SIG + "\"}'",
     "",
-    "# The active redeemer (the sub-agent once delegated, otherwise the holder) signs the redemption the seller will settle",
+    "# The active redeemer (the sub agent once delegated, otherwise the holder) signs the redemption the seller will settle",
     "curl -s -X POST " + GATEWAY + "/v1/covenants/vouchers/<voucher_id>/redeem \\",
     JSON_HEADER,
     '  -d \'{"redeemer_pubkey":"' + PUBKEY + '","sequence":1,"amount_sompi":' + f.minVoucher + ',"redeemer_sig":"' + SIG + "\"}'",
@@ -222,7 +222,7 @@ function voucherExample(f: Facts): string {
 }
 
 const PARAMS_EXAMPLE = lines(
-  "# Same-origin proxy, cached for a minute",
+  "# Same origin proxy, cached for a minute",
   "curl -s https://testnet.kasgate.app/api/covenants/params",
   "",
   "# The gateway route it reads",
@@ -268,8 +268,8 @@ export default async function CovenantsDocsPage() {
         )}
       </div>
       <p className="mt-4 text-zinc-400">
-        Three SilverScript covenants move more of a KasGate payment into Kaspa script itself: streaming micro-call vaults, Kaspa node staking vaults and
-        covenant bound compute credit vouchers. {IS_TESTNET ? "Everything here runs on Kaspa testnet-10, is priced in free test KAS that has no value, and is non-custodial." : "Covenant features are available on Testnet 10 only until Mainnet covenant activation, so the examples below call the Testnet 10 gateway. Everything here is priced in KAS and is non custodial."}
+        Three SilverScript covenants move more of a KasGate payment into Kaspa script itself: streaming micro call vaults, KasRelay node staking vaults and
+        covenant bound compute credit vouchers. {IS_TESTNET ? "Everything here runs on Kaspa testnet-10, is priced in free test KAS that has no value, and is non custodial." : "Covenant features are available on Testnet 10 only until Mainnet covenant activation, so the examples below call the Testnet 10 gateway. Everything here is priced in KAS and is non custodial."}
         The gateway is a registry and verifier: it holds no key, and it never builds, signs or submits a transaction.
       </p>
       <p className="mt-3 text-sm text-zinc-400">
@@ -317,14 +317,14 @@ export default async function CovenantsDocsPage() {
         {IS_TESTNET ? "These are testnet-10 test values. Mainnet parameters are reserved for launch and will be published here when they are final." : "Values marked default are the published static defaults; the live values come from the gateway."}
       </p>
 
-      <h2 id="streaming" className="mt-10 scroll-mt-20 text-xl font-medium text-zinc-100">1. Streaming micro-call vaults</h2>
+      <h2 id="streaming" className="mt-10 scroll-mt-20 text-xl font-medium text-zinc-100">1. Streaming micro call vaults</h2>
       <p className="mt-3 text-sm text-zinc-400">
         A buyer funds one vault and pays for many small calls against it, extending the idea of a{" "}
         <Link href="/docs/channels" className="text-kas-400 hover:underline">
           payment channel
         </Link>{" "}
         with a spending rule enforced by the script. Each call batch raises a cumulative total that the buyer signs. The vault pays the seller the settled amount
-        minus the treasury fee ({String(f.feePerMille / 10)}%, minimum {formatKas(f.minOut)}). It can end three ways, all of them on-chain spends:
+        minus the treasury fee ({String(f.feePerMille / 10)}%, minimum {formatKas(f.minOut)}). It can end three ways, all of them onchain spends:
       </p>
       <ul className="mt-3 space-y-2">
         <Path name="coop_close">Cooperative instant batch close. Buyer and seller both sign one settlement transaction and it is spendable immediately, with no waiting period.</Path>
@@ -336,7 +336,7 @@ export default async function CovenantsDocsPage() {
         <Path name="refund">
           DAA-score buyer refund. Once the vault output is {formatDaa(f.streamTimeout)} old, the buyer reclaims whatever the seller has not settled, even if the
           seller disappears. Sellers should close and confirm at least {formatDaa(f.streamCutoff)} before refund opens; the gateway publishes{" "}
-          <Code>close_cutoff_buffer_daa</Code> in <Code>/v1/covenants/params</Code> as the recommended buffer but does not track on-chain vault
+          <Code>close_cutoff_buffer_daa</Code> in <Code>/v1/covenants/params</Code> as the recommended buffer but does not track onchain vault
           age.
         </Path>
       </ul>
@@ -348,11 +348,11 @@ export default async function CovenantsDocsPage() {
         <CodeBlock title="shell · /v1/covenants/streaming/*" code={networkSample(streamingExample(f))} />
       </div>
 
-      <h2 id="staking" className="mt-10 scroll-mt-20 text-xl font-medium text-zinc-100">2. Kaspa node staking vaults</h2>
+      <h2 id="staking" className="mt-10 scroll-mt-20 text-xl font-medium text-zinc-100">2. KasRelay node staking vaults</h2>
       <p className="mt-3 text-sm text-zinc-400">
         A{" "}
         <Link href="/docs/kasrelay" className="text-kas-400 hover:underline">
-          Kaspa nodes
+          KasRelay
         </Link>{" "}
         operator can lock KAS against a node key to show it has something to lose. The rules live in the script, with no admin key and no custody by KasGate:
       </p>
@@ -370,7 +370,7 @@ export default async function CovenantsDocsPage() {
           Permissionless, deterministic equivocation slashing, valid in both the <Code>ACTIVE</Code> and the <Code>UNBONDING</Code> state. Anyone who holds two
           different payloads signed by the same <Code>node_pubkey</Code> for the same epoch can spend with both signatures; the script checks them with dual CSFS
           signatures and pays out to the slash destination fixed in the vault. The gateway only marks a vault <Code>slashable</Code> after verifying a proof; the
-          on-chain <Code>slash</Code> spend is what pays out.
+          onchain <Code>slash</Code> spend is what pays out.
         </Path>
       </ul>
       <p className="mt-3 text-sm text-zinc-400">
@@ -381,19 +381,19 @@ export default async function CovenantsDocsPage() {
         <CodeBlock title="shell · /v1/covenants/staking/*" code={networkSample(stakingExample(f))} />
       </div>
 
-      <h2 id="vouchers" className="mt-10 scroll-mt-20 text-xl font-medium text-zinc-100">3. Covenant-bound KAS compute-credit vouchers</h2>
+      <h2 id="vouchers" className="mt-10 scroll-mt-20 text-xl font-medium text-zinc-100">3. Covenant bound KAS compute credit vouchers</h2>
       <p className="mt-3 text-sm text-zinc-400">
-        A voucher is a block of KAS-priced compute credit locked in a covenant. Its holder can delegate it once to a sub-agent, for example a service that makes
+        A voucher is a block of KAS priced compute credit locked in a covenant. Its holder can delegate it once to a sub agent, for example a service that makes
         calls on the holder&apos;s behalf, without going back to the issuer:
       </p>
       <ul className="mt-3 space-y-2">
         <Path name="transfer (delegation)">
           Single delegation with a cap. The holder signs a delegation to one <Code>sub_agent_pubkey</Code> up to <Code>cap_sompi</Code>, over a message tagged{" "}
-          <Code>KasGate-Compute-Voucher-Transfer-v1</Code>. There is no multi-hop counter, and an on-chain delegation cannot be revoked: the cap and the expiry bound it.
+          <Code>KasGate-Compute-Voucher-Transfer-v1</Code>. There is no multi hop counter, and an onchain delegation cannot be revoked: the cap and the expiry bound it.
         </Path>
         <Path name="redeem / redeem_delegated">
-          Single-spend. The seller settles the voucher in one transaction, with the redeemer&apos;s CSFS signature: the holder&apos;s for <Code>redeem</Code>, or the
-          holder&apos;s delegation plus the sub-agent&apos;s for <Code>redeem_delegated</Code>. That one spend pays the seller the amount minus the fee and returns any
+          Single spend. The seller settles the voucher in one transaction, with the redeemer&apos;s CSFS signature: the holder&apos;s for <Code>redeem</Code>, or the
+          holder&apos;s delegation plus the sub agent&apos;s for <Code>redeem_delegated</Code>. That one spend pays the seller the amount minus the fee and returns any
           change to the holder. The smallest voucher that can settle is {formatSompiKas(f.minVoucher)}.
         </Path>
         <Path name="refund">
@@ -402,8 +402,8 @@ export default async function CovenantsDocsPage() {
         </Path>
       </ul>
       <p className="mt-3 text-sm text-zinc-400">
-        The gateway accepts redemptions from exactly one active redeemer per voucher, the sub-agent once delegated and otherwise the holder, so settling one
-        redeemer&apos;s calls never forfeits another&apos;s. {IS_TESTNET ? "On testnet-10 these" : "These"} are covenant-bound KAS vouchers, not tokens: there is no KCC-20 token standard or
+        The gateway accepts redemptions from exactly one active redeemer per voucher, the sub agent once delegated and otherwise the holder, so settling one
+        redeemer&apos;s calls never forfeits another&apos;s. {IS_TESTNET ? "On testnet-10 these" : "These"} are covenant bound KAS vouchers, not tokens: there is no KCC-20 token standard or
         indexer live {IS_TESTNET ? "on testnet-10" : "on Kaspa"}, so the credit stays plain KAS held by the script.
       </p>
       <div className="mt-4">

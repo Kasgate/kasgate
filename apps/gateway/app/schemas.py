@@ -191,8 +191,7 @@ def compute_fee_split(
     """Output 1 (treasury) fee = max(ceil(total * fee_bps / 10_000), MIN_OUTPUT_SOMPI); Output 0 = total - fee.
 
     `fee_bps` is the 402 fee rate (app.fees): 100 for fee version 2, which every issued challenge passes explicitly,
-    or 150 for Kaspa node endpoints and retired v1 challenges. The default stays 150 for compatibility with the
-    buyer SDK helper.
+    or 150 for KasRelay and retired v1 challenges. The default stays 150 for compatibility with the buyer SDK helper.
 
     The fee never drops below the KIP-9 output floor, so the treasury output is always relayable.
     Raises ValueError when the merchant output would fall below the floor.
@@ -773,7 +772,7 @@ class KasGateEnvelopeExtension(BaseModel):
     @model_validator(mode="after")
     def _non_empty(self) -> Self:
         if self.private402 is None and self.kasrelay is None:
-            raise ValueError("kasgate extension must carry private402 or Kaspa node metadata")
+            raise ValueError("kasgate extension must carry private402 or kasrelay metadata")
         return self
 
     @model_serializer(mode="wrap")
@@ -1000,7 +999,7 @@ class K402UtxoOffer(StrictModel):
 
     ``amount_sompi`` is the merchant output only; ``facilitator_fee.sompi`` is the exact KasGate fee for the offer total
     ``amount_sompi + facilitator_fee.sompi``: 1% of the total, rounded up to a whole sompi, with a minimum of
-    0.2 KAS (Kaspa node endpoints: 1.5%). The total is at least
+    0.2 KAS (KasRelay endpoints: 1.5%). The total is at least
     ``3 * MIN_OUTPUT_SOMPI`` (0.6 KAS).
     """
 
@@ -3405,7 +3404,6 @@ class StablecoinQuoteOut(BaseModel):
     oracle_sources_used: int
     oracle_dispersion_bps: int
     spread_bps: int
-    partner_commission_bps: int
     min_amount_kas: str
     max_amount_kas: str
     treasury_address: str
@@ -3461,7 +3459,6 @@ class StablecoinConfigOut(BaseModel):
     fee_bearer: Literal["buyer"] = "buyer"
     platform_fee_bps: int
     platform_fee_min_sompi: int
-    partner_commission_bps: int = 0
     max_spread_bps: int
     pay_direct_l1_min_sompi: int = 2_667_000_000
     beta_max_checkout_usd: str

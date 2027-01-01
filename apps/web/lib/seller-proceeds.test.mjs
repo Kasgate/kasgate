@@ -49,7 +49,7 @@ test("wizard renders the seller proceeds and prepaid note on both networks", () 
   const wizard = read("components/seller-listing-wizard.tsx");
   const stepTwo = wizard.slice(wizard.indexOf("step === 2 ?"), wizard.indexOf("step === 3 && created"));
   assert.match(stepTwo, /<SellerProceedsPreview\s+currency=\{currency\}\s+price=\{priceKas\}\s+priceUsd=\{priceUsd\}\s+minOutputSompi=\{pricing\.status === "ready" \? pricing\.minOutput : undefined\}\s*\/>/);
-  assert.equal(SELLER_PREPAID_NOTE, "Buyers who pay from prepaid credit pay 1% on deposits of 20 KAS or more, and you keep the full listed price on every call. Deposits below 20 KAS carry a 0.2 KAS fee on standard endpoints. Kaspa node endpoints are charged 1.5% on prepaid deposits, with a minimum fee of 0.2 KAS.");
+  assert.equal(SELLER_PREPAID_NOTE, "Buyers who pay from prepaid credit pay 1% on deposits of 20 KAS or more, and you keep the full listed price on every call. Deposits below 20 KAS carry a 0.2 KAS fee on standard endpoints. KasRelay endpoints are charged 1.5% on prepaid deposits, with a minimum fee of 0.2 KAS.");
   for (const network of ["kaspa:testnet-10", "kaspa:mainnet"]) {
     const code = [
       'import { createElement } from "react";',
@@ -76,7 +76,7 @@ test("wizard renders the seller proceeds and prepaid note on both networks", () 
 });
 
 test("directory, GateKeeper docs and fee disclosure share the prepaid credit line", () => {
-  assert.equal(PREPAID_CREDIT_FEE_LINE, "Buyers who pay from prepaid credit pay 1% on deposits of 20 KAS or more, and the seller keeps the full listed price on every call. Deposits below 20 KAS carry a 0.2 KAS fee on standard endpoints. Kaspa node endpoints are charged 1.5% on prepaid deposits, with a minimum fee of 0.2 KAS.");
+  assert.equal(PREPAID_CREDIT_FEE_LINE, "Buyers who pay from prepaid credit pay 1% on deposits of 20 KAS or more, and the seller keeps the full listed price on every call. Deposits below 20 KAS carry a 0.2 KAS fee on standard endpoints. KasRelay endpoints are charged 1.5% on prepaid deposits, with a minimum fee of 0.2 KAS.");
   const directory = read("app/directory/page.tsx");
   const feeLine = directory.indexOf("platform fee {result.data.platform_fee_bps / 100}%");
   assert.ok(feeLine >= 0);

@@ -446,7 +446,6 @@ async def stablecoin_quote(
         oracle_sources_used=quote.oracle_sources_used,
         oracle_dispersion_bps=quote.oracle_dispersion_bps,
         spread_bps=quote.spread_bps,
-        partner_commission_bps=quote.partner_commission_bps,
         min_amount_kas=format(quote.min_amount_kas, "f"),
         max_amount_kas=format(quote.max_amount_kas, "f"),
         treasury_address=quote.treasury_address,

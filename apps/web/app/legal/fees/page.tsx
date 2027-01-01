@@ -9,8 +9,8 @@ export const metadata: Metadata = pageMetadata({ title: "Fee Disclosure", descri
 
 const ROWS = [
   { product: "KasGate Pay (checkout)", fee: PAY_FEE_RULE_TEXT, note: "No fee on orders under 26.67 KAS; exactly 0.75% from 26.67 KAS up. Paid from the merchant's amount; the buyer pays the listed price." },
-  { product: "GateKeeper / HTTP 402 (pay-per-call APIs)", fee: GATEKEEPER_FEE_RULE_TEXT, note: "max(ceil(1% of the call price), 0.2 KAS), rounded up to a whole sompi. Taken from the price; the caller pays the listed price." },
-  { product: SWAP_SPREAD_LABEL, fee: "Shown per quote", note: "Stablecoin (USDC / USDT) payouts only, via our swap liquidity partner. The spread is inside the swap deposit. The locked fixed-rate quote includes conversion, network and swap liquidity partner costs, and the exact KAS sent and the exact stablecoin received are shown before you confirm." },
+  { product: "GateKeeper / HTTP 402 (pay per call APIs)", fee: GATEKEEPER_FEE_RULE_TEXT, note: "max(ceil(1% of the call price), 0.2 KAS), rounded up to a whole sompi. Taken from the price; the caller pays the listed price." },
+  { product: SWAP_SPREAD_LABEL, fee: "Shown per quote", note: "Stablecoin (USDC / USDT) payouts only, via our swap liquidity partner. The spread is inside the swap deposit. The locked fixed rate quote includes conversion, network and swap liquidity partner costs, and the exact KAS sent and the exact stablecoin received are shown before you confirm." },
   { product: "L1 Network Fee", fee: "At cost", note: "Paid to Kaspa miners by the buyer's wallet. KasGate keeps none of it." },
 ] as const;
 
@@ -21,7 +21,7 @@ export default function FeesPage() {
       title="Fee Disclosure"
       intro={
         <>
-          <p>KasGate has no sign-up, monthly or hidden fees. Every payment shows a four-line preview before you sign: Call / Order, KasGate Fee, L1 Network Fee and, for stablecoin payouts only, Swap spread.</p>
+          <p>KasGate has no signup, monthly or hidden fees. Every payment shows a four line preview before you sign: Call / Order, KasGate Fee, L1 Network Fee and, for stablecoin payouts only, Swap spread.</p>
           <dl className="grid gap-3 sm:grid-cols-2" data-fee-table="">
             {ROWS.map((r) => (
               <div key={r.product} className="card min-w-0 p-4">
@@ -103,8 +103,8 @@ export default function FeesPage() {
           title: "Payment channels and other products",
           body: (
             <p>
-              Closing an on-chain payment channel charges a 1.0% close fee with a 0.2 KAS floor, the same 1.0% rate as GateKeeper. Channels opened under the
-              earlier 1.5% close fee still close at 1.5%. Kaspa node calls (endpoints with the kaspa node role) pay a 1.5% platform fee with a 0.2 KAS minimum fee output. Legacy testnet fee versions are documented in the{" "}
+              Closing an onchain payment channel charges a 1.0% close fee with a 0.2 KAS floor, the same 1.0% rate as GateKeeper. Channels opened under the
+              earlier 1.5% close fee still close at 1.5%. KasRelay node calls (endpoints with the kaspa node role) pay a 1.5% platform fee with a 0.2 KAS minimum fee output. Legacy testnet fee versions are documented in the{" "}
               <Link href="/docs" className="text-kas-400 hover:underline">
                 docs
               </Link>{" "}

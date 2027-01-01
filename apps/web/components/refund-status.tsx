@@ -24,8 +24,8 @@ export const REFUND_STATUS_HELP: Record<"merchant" | "buyer", Record<PrepaidRefu
   merchant: {
     requested: "Waiting for you: pay it from your wallet, or reject it with a reason.",
     paying: "You claimed it for payment, so the buyer can't cancel. The claim lapses after 15 minutes without a payout; renewals stop 1 hour after the first claim.",
-    payout_submitted: "Payout recorded but not confirmed on-chain yet. KasGate re-checks it automatically.",
-    paid: "Payout confirmed on-chain. The buyer's balance was debited.",
+    payout_submitted: "Payout recorded but not confirmed onchain yet. KasGate rechecks it automatically.",
+    paid: "Payout confirmed onchain. The buyer's balance was debited.",
     rejected: "You declined it. The held credit went back to the buyer's spendable balance.",
     cancelled: "The buyer withdrew it. The held credit is spendable again, after the cooldown shown below if you had claimed it.",
   },
@@ -33,7 +33,7 @@ export const REFUND_STATUS_HELP: Record<"merchant" | "buyer", Record<PrepaidRefu
     requested: "Waiting for the merchant to pay it. The amount is held and can't be spent while it's open. Sign the status to see whether the merchant is paying it right now.",
     paying: "The merchant is paying it now, so it can't be withdrawn for the moment.",
     payout_submitted: "The merchant has sent the payout. It completes once the network confirms it.",
-    paid: "Paid back on-chain to your address.",
+    paid: "Paid back onchain to your address.",
     rejected: "The merchant declined it. The held credit is spendable again.",
     cancelled: "You withdrew it. The held credit is spendable again, after the cooldown shown below if the merchant had started paying it.",
   },
@@ -50,7 +50,7 @@ export function LatePayoutNote({ refund }: { refund: PrepaidRefundRead }) {
   return (
     <p className="mt-1 max-w-[280px] text-[11px] text-violet-300" data-late-payout>
       Late payout: confirmed after the refund was {refund.late_paid_from}.
-      {shortfall > 0n ? ` Shortfall ${formatKas(shortfall)} KAS (${refund.shortfall_sompi} sompi) was already spent or expired.` : " The full amount was re-debited."}
+      {shortfall > 0n ? ` Shortfall ${formatKas(shortfall)} KAS (${refund.shortfall_sompi} sompi) was already spent or expired.` : " The full amount was debited again."}
     </p>
   );
 }

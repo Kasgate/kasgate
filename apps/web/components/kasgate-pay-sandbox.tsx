@@ -237,7 +237,7 @@ export function KasGatePaySandbox() {
         <h2 id="pay-settlement" className="text-lg font-semibold text-zinc-50">
           1. Choose how the merchant is paid
         </h2>
-        <p className="mt-1 text-sm text-zinc-400">Buyers always pay in testnet KAS. Pick the rail the merchant settles on; every rail is testnet-only here. Direct KAS, USDC on Base, USDT on Base, USDT on BNB Smart Chain, and USDT on Solana are live on Kaspa mainnet.</p>
+        <p className="mt-1 text-sm text-zinc-400">Buyers always pay in testnet KAS. Pick the rail the merchant settles on; every rail is testnet only here. Direct KAS, USDC on Base, USDT on Base, USDT on BNB Smart Chain, and USDT on Solana are live on Kaspa mainnet.</p>
         <div className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4" role="radiogroup" aria-label="Settlement rail">
           {RAIL_PICKER_RAILS.map((r) => {
             const active = r.id === railId;
@@ -396,7 +396,7 @@ export function KasGatePaySandbox() {
         <p className="mt-1 text-sm text-zinc-400">
           The script finds each price in the page and adds a <span className="font-medium text-zinc-200">Pay with KasGate Pay</span> button. Tap one, then choose{" "}
           <span className="font-medium text-zinc-200">Direct KAS</span> and use <span className="font-medium text-zinc-200">Simulate TN10 Payment</span>, or pick{" "}
-          <span className="font-medium text-zinc-200">USDC on Base</span> for the non-custodial stablecoin checkout.
+          <span className="font-medium text-zinc-200">USDC on Base</span> for the non custodial stablecoin checkout.
         </p>
         <div className="mt-4">
           <Storefront />
@@ -418,7 +418,7 @@ export function KasGatePaySandbox() {
       <div className="grid min-w-0 gap-6 lg:grid-cols-2">
         <section aria-labelledby="pay-snippet" className="min-w-0">
           <h2 id="pay-snippet" className="text-lg font-semibold text-zinc-50">
-            3. Your one-line embed
+            3. Your one line embed
           </h2>
           <p className="mb-3 mt-1 text-sm text-zinc-400">Updates with the rail and address above. Paste it before {"</body>"}.</p>
           <CodeBlock code={snippet} title="html" />
@@ -438,7 +438,7 @@ export function KasGatePaySandbox() {
                   {receiptValid ? (receiptV2 ? "Well formed kasgate-receipt-v2" : "Well formed kasgate-receipt-v1") : "Unexpected receipt shape"}
                 </span>
                 <span className={"badge " + (receiptDemo ? "border-amber-800 bg-amber-950/40 text-amber-300" : "border-kas-800 bg-kas-900/30 text-kas-300")}>
-                  {receiptDemo ? "Unsigned local demo: not from the gateway" : "Signed by the gateway, verify server-side"}
+                  {receiptDemo ? "Unsigned local demo: not from the gateway" : "Gateway signed, verify server side"}
                 </span>
               </div>
               <p className="mb-2 text-xs text-zinc-500">

@@ -481,7 +481,7 @@ test("/pay and /docs/pay showcase Pay Links, In-Person POS, WooCommerce and Shop
   }
   assert.match(surfaces, /href: STORE_ONBOARDING_PATH,\s*cta: "Create a Pay Link"/);
   assert.match(surfaces, /const href = id === "pay-links" \? merchantHref : surfaceHref;/);
-  assert.match(surfaces, /href: "\/pos",\s*cta: "Open In-Person POS"/);
+  assert.match(surfaces, /href: "\/pos",\s*cta: "Open In Person POS"/);
   assert.ok(!surfaces.includes('"/pay/pos"'), "POS links to /pos, not /pay/pos");
   assert.match(surfaces, /id: "woocommerce",[\s\S]*?href: "\/docs\/woocommerce",\s*cta: "WooCommerce install guide",\s*external: false,/);
   assert.match(surfaces, /id: "shopify",[\s\S]*?href: "\/docs\/shopify",\s*cta: "Shopify setup guide",\s*external: false,/);
@@ -490,7 +490,7 @@ test("/pay and /docs/pay showcase Pay Links, In-Person POS, WooCommerce and Shop
   const surfaceLinks = surfaces.slice(surfaces.indexOf("const SURFACES"), surfaces.indexOf("type Highlight")) + surfaces.slice(surfaces.indexOf("const HIGHLIGHTS"), surfaces.indexOf("export function PaySuiteHighlights"));
   assert.doesNotMatch(surfaceLinks, /github\.com|PLUGIN_URL/, "merchant cards and chips no longer send store owners to GitHub");
   assert.match(surfaces, /<a href=\{href\} target="_blank" rel="noopener noreferrer"/, "external plugin links open safely in a new tab");
-  for (const title of ["Pay Links", "In-Person POS", "WooCommerce", "Shopify"]) assert.ok(surfaces.includes('title: "' + title + '"'), title);
+  for (const title of ["Pay Links", "In Person POS", "WooCommerce", "Shopify"]) assert.ok(surfaces.includes('title: "' + title + '"'), title);
   assert.match(surfaces, /grid min-w-0 gap-4 md:grid-cols-2/, "showcase is one column on mobile and two on desktop");
   const copy = surfaces.slice(surfaces.indexOf("const SURFACES"), surfaces.indexOf("export function PaySurfaces"));
   assert.doesNotMatch(copy, /[\u2013\u2014]/, "showcase copy has no em or en dashes");
@@ -511,12 +511,12 @@ test("KasGate Pay suite strip on / and /pay lists every capability with inline S
     const home = await readFile(new URL("../app/page.tsx", import.meta.url), "utf8");
     assert.ok(!home.includes("<PaySuiteHighlights"), "homepage no longer repeats the KasGate Pay suite strip");
     assert.ok(!home.includes("data-home-pay-suite"), "redundant lower KasGate Pay pitch card is removed");
-    assert.ok(!home.includes("for online stores, invoices, and in-person sales"), "legacy lower KasGate Pay heading is removed");
+    assert.ok(!home.includes("for online stores, invoices, and in person sales"), "legacy lower KasGate Pay heading is removed");
     const choose = home.slice(home.indexOf("data-choose-path"), home.indexOf("data-product-cards"));
     assert.equal((choose.match(/Explore KasGate Pay/g) || []).length, 1, "Choose Your Path pitches KasGate Pay once");
     assert.ok(choose.includes("Buy KAS by card") && choose.includes("BIP 340 signed receipts"), "top store card carries the compact pills");
   }
-  for (const label of ["Pay Links", "In-Person POS", "One-line HTML embed (auto.js)", "WooCommerce", "Shopify", "Direct KAS and USDC/USDT multi-chain settlement", "Buy KAS by card", "Cash out KAS", "Merchant Dashboard", "BIP-340 signed receipts"]) {
+  for (const label of ["Pay Links", "In Person POS", "One line HTML embed (auto.js)", "WooCommerce", "Shopify", "Direct KAS and USDC/USDT multichain settlement", "Buy KAS by card", "Cash out KAS", "Merchant Dashboard", "BIP-340 signed receipts"]) {
     assert.ok(surfaces.includes('label: "' + label + '"'), label);
   }
   assert.match(surfaces, /export function ShopifyLogo/);

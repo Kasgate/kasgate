@@ -58,7 +58,7 @@ const INDEXED_GUIDES = [
   { href: "/docs/woocommerce", note: "WooCommerce setup guide" },
   { href: "/docs/shopify", note: "Shopify setup guide" },
   { href: "/docs/directory", note: "Directory categories and utility pack" },
-  { href: "/docs/kasrelay", note: "Paid Kaspa node access is live, and paid node calls use the 1.5% Kaspa node fee." },
+  { href: "/docs/kasrelay", note: "KasRelay is live, and paid node calls use the 1.5% KasRelay fee." },
   { href: "/docs/agent-budgets", note: "Scoped agent budget keys" },
   { href: "/docs/agent-keys", note: "Live agent sub keys and earn and spend hooks" },
   { href: "/docs/mcp", note: "MCP server and agent wallet" },

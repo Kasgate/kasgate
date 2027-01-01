@@ -87,7 +87,7 @@ export function OfframpHooksPanel({
         return;
       }
       if (status < 200 || status >= 300) {
-        setLoadError(errorText(data, "Could not load off-ramp settings right now."));
+        setLoadError(errorText(data, "Could not load offramp settings right now."));
         return;
       }
       applyConfig(normalizeOfframpConfig(data));
@@ -142,7 +142,7 @@ export function OfframpHooksPanel({
         return;
       }
       if (status < 200 || status >= 300) {
-        setSaveStatus({ kind: "error", text: errorText(data, "Could not save off-ramp settings.") });
+        setSaveStatus({ kind: "error", text: errorText(data, "Could not save offramp settings.") });
         return;
       }
       const view = normalizeOfframpConfig(data);
@@ -151,7 +151,7 @@ export function OfframpHooksPanel({
         return;
       }
       setConfig(view);
-      setSaveStatus({ kind: "ok", text: "Off-ramp settings saved." });
+      setSaveStatus({ kind: "ok", text: "Offramp settings saved." });
     } catch {
       setSaveStatus({ kind: "error", text: "Could not reach KasGate right now. Try again shortly." });
     } finally {
@@ -194,11 +194,11 @@ export function OfframpHooksPanel({
       <div className="flex items-center gap-2">
         <Landmark className="h-4 w-4 text-kas-400" aria-hidden />
         <h2 id="offramp-hooks-heading" className="text-base font-semibold text-zinc-100">
-          Non-Custodial Off-Ramp Hooks
+          Non Custodial Offramp Hooks
         </h2>
       </div>
       <p className="mt-1 text-sm text-zinc-400">
-        Notify your own off-ramp partner when payments confirm or settle. KasGate only sends signed event notices to the
+        Notify your own offramp partner when payments confirm or settle. KasGate only sends signed event notices to the
         webhook you choose and never takes custody of your funds.
       </p>
 
@@ -222,7 +222,7 @@ export function OfframpHooksPanel({
 
       {loading ? (
         <div className="mt-4">
-          <Spinner label="Loading off-ramp settings…" />
+          <Spinner label="Loading offramp settings…" />
         </div>
       ) : loadError ? (
         <div className="mt-4">
@@ -234,13 +234,13 @@ export function OfframpHooksPanel({
           role="status"
           data-testid="offramp-unavailable"
         >
-          Off-ramp partner hooks are not available on this gateway yet. Nothing to configure for now; check back later.
+          Offramp partner hooks are not available on this gateway yet. Nothing to configure for now; check back later.
         </div>
       ) : config ? (
         <div className="mt-4 space-y-5">
           {config.partners.length > 0 ? (
             <div data-testid="offramp-partners">
-              <h3 className="text-xs font-medium uppercase tracking-wider text-zinc-400">Off-ramp partners</h3>
+              <h3 className="text-xs font-medium uppercase tracking-wider text-zinc-400">Offramp partners</h3>
               <ul className="mt-2 grid gap-2 sm:grid-cols-2">
                 {config.partners.map((partner) => (
                   <li key={partner.id + partner.url} className="rounded-lg border border-zinc-800 bg-zinc-950/60 p-3">
@@ -270,7 +270,7 @@ export function OfframpHooksPanel({
                 onChange={(e) => setEnabled(e.target.checked)}
                 data-testid="offramp-enabled"
               />
-              Enable off-ramp webhook notifications
+              Enable offramp webhook notifications
             </label>
 
             <div>

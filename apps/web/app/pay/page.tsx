@@ -32,7 +32,7 @@ export const metadata: Metadata = pageMetadata({ ...(IS_TESTNET
 const POINTS = [
   { icon: Layers, title: "One line of HTML", body: "Add auto.js and every price on the page gets a Pay with KasGate Pay button." },
   { icon: Coins, title: "Direct KAS or stablecoins", body: "Buyers choose Direct KAS, USDC on Base, USDT on Base, USDT on BNB, or USDT on Solana, all live on Kaspa mainnet. Stablecoin rails settle directly to your wallet." },
-  { icon: ShieldCheck, title: "Any Kaspa wallet", body: "Buyers scan a kaspa: QR code with Kaspium, Kaspa NG or Tangem, or pay in one click with KasWare. Non-custodial: no keys are ever requested." },
+  { icon: ShieldCheck, title: "Any Kaspa wallet", body: "Buyers scan a kaspa: QR code with Kaspium, Kaspa NG or Tangem, or pay in one click with KasWare. Non custodial: no keys are ever requested." },
   { icon: BadgeCheck, title: "Signed receipts", body: "Every completed checkout returns a kasgate-receipt-v1 you can store and verify." },
 ] as const;
 
@@ -47,7 +47,7 @@ function MainnetIntegration() {
       </h2>
       <p className="mb-3 mt-1 text-sm text-zinc-400">
         Paste this one line before {"</body>"} and replace the merchant name and settlement address with yours. Every price on the page then gets a{" "}
-        <span className="font-medium text-zinc-200">Pay with KasGate Pay</span> button. Buyers pay in KAS on Kaspa mainnet; payments are live and settle on-chain.
+        <span className="font-medium text-zinc-200">Pay with KasGate Pay</span> button. Buyers pay in KAS on Kaspa mainnet; payments are live and settle onchain.
       </p>
       <CodeBlock code={MAINNET_EMBED} title="html" />
       <ol className="mt-4 list-decimal space-y-1.5 pl-5 text-sm text-zinc-400">
@@ -114,8 +114,8 @@ export default async function KasGatePayPage() {
       </div>
       <p className="mt-4 max-w-3xl text-lg text-zinc-400">
         {IS_TESTNET
-          ? "A one-line checkout for any web page. Buyers pay in KAS; you choose how you are paid. This sandbox runs on testnet-10: test KAS has no value and no real funds move."
-          : "Accept KAS, USDC, and USDT with Pay Links, In-Person POS, WooCommerce, Shopify, or a one-line HTML checkout. Payments settle directly to your wallet on Kaspa mainnet with zero custody."}
+          ? "A one line checkout for any web page. Buyers pay in KAS; you choose how you are paid. This sandbox runs on testnet-10: test KAS has no value and no real funds move."
+          : "Accept KAS, USDC, and USDT with Pay Links, In Person POS, WooCommerce, Shopify, or a one line HTML checkout. Payments settle directly to your wallet on Kaspa mainnet with zero custody."}
       </p>
       <div className="mt-6 flex flex-wrap gap-3">
         <Link href={STORE_ONBOARDING_PATH} className="btn-primary px-5 py-2.5" data-pay-cta="setup">
@@ -129,7 +129,7 @@ export default async function KasGatePayPage() {
         ) : null}
         <CheckoutPreviewTrigger className="btn-secondary min-h-[44px] px-5 py-2.5" />
         <Link href="/docs/pay" className="btn-secondary px-5 py-2.5">
-          60-second merchant guide
+          60 second merchant guide
         </Link>
       </div>
 
