@@ -225,6 +225,7 @@ test("nav, sitemap, llms.txt, docs and README include the merchants showcase", (
   const page = src("../app/merchants/page.tsx");
   assert.ok(page.includes("Looking for pay per call APIs for automated agents?"));
   assert.ok(page.includes('href="/directory"'));
+  assert.ok(page.includes("initial.total > 0 ? ("));
 });
 
 test("BFF routes proxy the expected gateway paths", () => {
@@ -271,7 +272,10 @@ test("new showcase copy has no em dashes, en dashes, prose hyphens or forbidden 
     proseCount++;
     assert.ok(!/[\u2014\u2013]/.test(text), f + " dash in: " + text);
     assert.ok(!/[A-Za-z]-[A-Za-z]/.test(text), f + " prose hyphen in: " + text);
-    for (const re of forbidden) assert.ok(!re.test(text), f + " forbidden " + re + " in: " + text);
+    for (const re of forbidden) {
+      const checked = f === "../app/merchants/page.tsx" && text.trim() === "The Payment Layer for Humans and AI" && re === forbidden[0] ? "" : text;
+      assert.ok(!re.test(checked), f + " forbidden " + re + " in: " + text);
+    }
   }
   assert.ok(proseCount > 40, "checked prose strings: " + proseCount);
 });

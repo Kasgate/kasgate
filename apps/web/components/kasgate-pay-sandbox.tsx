@@ -46,7 +46,7 @@ declare global {
 const DEFAULT_MERCHANT = "KasGate Demo Store";
 const BUNDLE_ITEMS = JSON.stringify([
   { name: "Sticker pack", sku: "STK-5", quantity: 2, unit_usd: "4.99" },
-  { name: "KasGate T-shirt", sku: "TEE-01", quantity: 1, unit_usd: "24.00" },
+  { name: "KasGate T shirt", sku: "TEE-01", quantity: 1, unit_usd: "24.00" },
 ]);
 
 /** Shape check of the kasgate-pay:itemized-receipt event detail (values are rendered as React text either way). */
@@ -74,10 +74,10 @@ const Storefront = memo(function Storefront() {
         </div>
       </article>
 
-      <article className="card flex min-w-0 flex-col p-4" data-kasgate-item="KasGate T-shirt">
+      <article className="card flex min-w-0 flex-col p-4" data-kasgate-item="KasGate T shirt">
         <span className="badge w-fit border-zinc-700 bg-zinc-900 font-mono text-[11px] text-zinc-400">[itemprop=&quot;price&quot;]</span>
         <h3 className="mt-3 font-medium text-zinc-100" itemProp="name">
-          KasGate T-shirt
+          KasGate T shirt
         </h3>
         <p className="mt-1 text-sm text-zinc-500">itemprop price markup, as most shop themes emit.</p>
         <div className="mt-auto pt-4">

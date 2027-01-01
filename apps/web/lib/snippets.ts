@@ -123,13 +123,13 @@ export function curlCreateEndpoint(origin: string = GATEWAY_PUBLIC_URL): string 
   -d '{
     "name": "Weather API",
     "upstream_url": "https://api.example.com/v1/weather",
-    "upstream_headers": {"X-Api-Key": "your-upstream-secret"},
+    "upstream_headers": {"X-Api-Key": "your-private-api-key"},
     "price_sompi": 2000000000,
     "allowed_methods": ["GET"],
     "category": "data",
     "is_public_listed": true
   }'
-# -> {"slug": "weather-api-1a2b3c", "proxy_url": "${origin}/p/weather-api-1a2b3c", ...}`;
+# You get a paid link to share with your customers, for example ${origin}/p/weather-api-1a2b3c`
 }
 
 /** Copyable curl for an endpoint created by the OpenAPI import; path parameters are shell variables. */
