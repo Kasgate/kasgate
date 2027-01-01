@@ -423,6 +423,39 @@ body:has(.retail-subtle) {
   border-color: #183b32;
 }
 
+/* Readable contrast for light marketing pages. */
+.retail-page .btn-primary {
+  color: #ffffff !important;
+}
+
+body:has(.retail-page:not([data-pay-surfaces])) .beta-banner {
+  background: #fff1d6;
+  border-color: #ecd5aa;
+  color: #684719;
+}
+body:has(.retail-page:not([data-pay-surfaces])) .beta-banner :is(a, button, svg) {
+  color: #684719;
+}
+
+body:has(.retail-page:not([data-pay-surfaces])) > header a > span span {
+  color: #126c55;
+}
+
+body:has(.retail-page:not([data-pay-surfaces])) > header [data-mobile-auth-link] {
+  background: #ffffff;
+  border-color: #cbd7ca;
+  color: #183b32;
+}
+
+body:has(.retail-page:not([data-pay-surfaces])) > footer {
+  background: #0b1112;
+  color: #b0bcb7;
+}
+
+html {
+  background-color: #0b1112;
+}
+
 @media print {
   .buyer-tax-receipt [data-testid="receipt-refunds"] li {
     background: #ffffff !important;
