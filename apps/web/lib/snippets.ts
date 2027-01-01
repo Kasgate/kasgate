@@ -117,7 +117,8 @@ curl -s -X POST ${origin}/v1/merchants \\
 }
 
 export function curlCreateEndpoint(origin: string = GATEWAY_PUBLIC_URL): string {
-  return `curl -s -X POST ${origin}/v1/endpoints \\
+  return `# Add your API address and, if your API requires one, your private key.
+curl -s -X POST ${origin}/v1/endpoints \\
   -H "Authorization: Bearer $KASGATE_API_KEY" \\
   -H "Content-Type: application/json" \\
   -d '{

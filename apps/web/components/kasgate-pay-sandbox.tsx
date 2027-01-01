@@ -365,7 +365,7 @@ export function KasGatePaySandbox() {
           </label>
           <p id="pay-endpoint-help" className={"mt-1 text-xs " + (endpointOk ? "text-zinc-500" : "text-red-300")}>
             {endpointOk
-              ? "Your own server's proxy for the gateway's stablecoin routes. Without it, USDC / USDT rails are disabled on your site (Direct KAS still works). See the docs."
+              ? "Your own server address for accepting USDC / USDT payments. Without it, your site only accepts Direct KAS payments. See the docs."
               : "Use an https:// URL (http only for localhost) with no credentials, query or fragment."}
           </p>
         </div>

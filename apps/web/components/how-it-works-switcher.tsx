@@ -18,7 +18,7 @@ const ALL_TABS: readonly {
     summary: "Direct Kaspa L1 from the 0.6 KAS minimum. One payment on the Kaspa network itself (L1) settles each call straight to the merchant.",
     steps: [
       { title: "1. API Call Initiated", body: "Client making request", icon: Send },
-      { title: "2. Immediate L1 Settlement", body: "Kaspa blockDAG transaction with fee split", icon: Zap },
+      { title: "2. Immediate L1 Settlement", body: "Kaspa blockDAG transaction that pays the seller and the KasGate fee", icon: Zap },
       { title: "3. Data Delivered", body: "Verified response / unlock", icon: PackageCheck },
     ],
   },

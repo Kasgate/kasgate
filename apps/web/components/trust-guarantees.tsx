@@ -22,8 +22,8 @@ export function TrustGuarantees({ className = "" }: { className?: string }) {
             <ShieldCheck className="h-4 w-4 text-kas-300" aria-hidden />
           </span>
           <div className="min-w-0">
-            <p className="text-base font-semibold text-zinc-50">Nothing is charged if the upstream call fails</p>
-            <p className="mt-1 text-sm text-zinc-400">If an upstream delivery fails, the call is credited back automatically.</p>
+            <p className="text-base font-semibold text-zinc-50">Nothing is charged if the service cannot respond</p>
+            <p className="mt-1 text-sm text-zinc-400">If you do not receive a successful response, the call is credited back automatically.</p>
           </div>
         </div>
       </div>
