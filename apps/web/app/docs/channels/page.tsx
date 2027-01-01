@@ -64,7 +64,7 @@ export default function ChannelsDocsPage() {
           You can close a channel once at least 0.41 KAS (the minimum channel close) has been paid through it. Below that, a close can&apos;t pay out, and if the buyer refunds after the timeout, those payments
           are lost.
         </li>
-        <li>Close before the close-by time shown in your dashboard. After the timeout, the buyer can refund the full deposit.</li>
+        <li>Close before the closing time shown in your dashboard. After the timeout, the buyer can refund the full deposit.</li>
         <li>Close command (your key stays on your machine and is read from a local file):</li>
       </ul>
       <div className="mt-3 space-y-2">

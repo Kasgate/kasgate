@@ -86,7 +86,7 @@ export default function TermsPage() {
           title: "Fees",
           body: (
             <p>
-              Fees are listed in the <Link href="/legal/fees" className="text-kas-400 hover:underline">Fee Disclosure</Link> and shown in the pre-sign preview before every payment. We
+              Fees are listed in the <Link href="/legal/fees" className="text-kas-400 hover:underline">Fee Disclosure</Link> and shown in the preview before signing each payment. We
               may change fees for future payments with notice on that page; a change never applies to a payment that has already been quoted.
             </p>
           ),

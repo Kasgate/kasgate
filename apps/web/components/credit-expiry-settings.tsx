@@ -54,7 +54,7 @@ export function CreditExpirySettings({ merchant, onSaved, onUnauthorized }: { me
             label="Days after the latest deposit"
             htmlFor="merchant-expiry-days"
             error={fieldError}
-            hint={`Blank = never expires. 1–${PREPAID_EXPIRY_DAYS_MAX.toLocaleString("en-US")} days.`}
+            hint={`Blank = never expires. 1 to ${PREPAID_EXPIRY_DAYS_MAX.toLocaleString("en-US")} days.`}
           >
             <input id="merchant-expiry-days" className="input font-mono" value={days} onChange={(e) => setDays(e.target.value)} inputMode="numeric" placeholder="never" autoComplete="off" />
           </Field>
