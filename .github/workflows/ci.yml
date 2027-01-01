@@ -208,6 +208,9 @@ jobs:
       - name: WooCommerce plugin webhook idempotency
         working-directory: plugins/woocommerce-kasgate-pay
         run: php tests/test_webhook_idempotency.php
+      - name: WooCommerce plugin store currency
+        working-directory: plugins/woocommerce-kasgate-pay
+        run: php tests/test_store_currency.php
       - name: WooCommerce plugin download zip is up to date
         run: python3 scripts/build-woocommerce-zip.py --check
       - name: Shopify plugin tests

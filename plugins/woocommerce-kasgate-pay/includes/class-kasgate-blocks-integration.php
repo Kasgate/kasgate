@@ -64,7 +64,7 @@ final class KasGate_Pay_Blocks_Integration extends \Automattic\WooCommerce\Block
 
 	/**
 	 * Active only when the classic gateway would be available at checkout: enabled, store currency
-	 * USD, a supported settlement asset, merchant API key and webhook secret set, and valid URLs.
+	 * a supported currency, a supported settlement asset, merchant API key and webhook secret set, and valid URLs.
 	 */
 	public function is_active(): bool {
 		$gateway = $this->gateway();

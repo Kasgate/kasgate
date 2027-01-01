@@ -29,6 +29,12 @@ class KasGate_Pay_WC_Gateway extends WC_Payment_Gateway {
 	public const META_MISMATCH   = '_kasgate_pay_amount_mismatch';
 	public const META_PAID       = '_kasgate_pay_paid_session';
 	public const META_NETWORK    = '_kasgate_pay_network';
+	public const META_CURRENCY   = '_kasgate_pay_currency';
+
+	public const SUPPORTED_CURRENCIES = array( 'USD', 'EUR', 'GBP', 'CAD', 'AUD', 'JPY', 'CHF', 'NZD', 'SGD', 'HKD', 'SEK', 'NOK', 'DKK' );
+
+	/** @var bool Whether a local currency lookup failed and the webhook should be retried. */
+	private $currency_retry = false;
 
 	private const MAX_WEBHOOK_BYTES = 262144;
 	private const MAX_STORED_EVENTS = 50;
@@ -63,6 +69,11 @@ class KasGate_Pay_WC_Gateway extends WC_Payment_Gateway {
 
 		add_action( 'woocommerce_update_options_payment_gateways_' . $this->id, array( $this, 'process_admin_options' ) );
 		add_action( 'woocommerce_api_kasgate_pay_webhook', array( $this, 'handle_webhook' ) );
+		add_action( 'admin_notices', array( $this, 'currency_admin_notice' ) );
+		add_action( 'woocommerce_review_order_before_payment', array( $this, 'currency_checkout_notice' ) );
+		if ( function_exists( 'add_filter' ) ) {
+			add_filter( 'render_block_woocommerce/checkout-payment-block', array( $this, 'currency_checkout_block_notice' ), 10, 1 );
+		}
 	}
 
 	/**
@@ -322,7 +333,7 @@ class KasGate_Pay_WC_Gateway extends WC_Payment_Gateway {
 		if ( ! parent::is_available() ) {
 			return false;
 		}
-		if ( 'USD' !== get_woocommerce_currency() ) {
+		if ( ! self::is_supported_currency( (string) get_woocommerce_currency() ) ) {
 			return false;
 		}
 		if ( '' === $this->settlement_asset() ) {
@@ -332,6 +343,151 @@ class KasGate_Pay_WC_Gateway extends WC_Payment_Gateway {
 			return false;
 		}
 		return null !== $this->gateway_url() && null !== $this->checkout_base_url();
+	}
+
+	/**
+	 * Current store currency, or default USD price currency when the store currency is unsupported.
+	 */
+	public static function payment_currency(): string {
+		$currency = function_exists( 'get_woocommerce_currency' ) ? strtoupper( (string) get_woocommerce_currency() ) : 'USD';
+		return self::is_supported_currency( $currency ) ? $currency : 'USD';
+	}
+
+	/**
+	 * Whether the gateway supports prices in this currency.
+	 *
+	 * @param string $currency Currency code.
+	 */
+	public static function is_supported_currency( string $currency ): bool {
+		return in_array( $currency, self::SUPPORTED_CURRENCIES, true );
+	}
+
+	/**
+	 * Admin message for an unsupported store currency, or an empty string.
+	 */
+	public static function unsupported_currency_message(): string {
+		$currency = function_exists( 'get_woocommerce_currency' ) ? strtoupper( (string) get_woocommerce_currency() ) : 'USD';
+		if ( self::is_supported_currency( $currency ) ) {
+			return '';
+		}
+		return sprintf(
+			/* translators: 1: store currency, 2: list of supported currencies */
+			__( 'KasGate Pay does not support your store currency (%1$s). KasGate Pay keeps its default USD behaviour and will not convert prices. Only orders priced in USD can use KasGate Pay. To offer it for your store, change the WooCommerce currency to one of: %2$s.', 'kasgate-pay-for-woocommerce' ),
+			$currency,
+			implode( ', ', self::SUPPORTED_CURRENCIES )
+		);
+	}
+
+	/**
+	 * Show the unsupported currency notice in the gateway settings.
+	 */
+	public function currency_admin_notice(): void {
+		if ( ! function_exists( 'current_user_can' ) || ! current_user_can( 'manage_woocommerce' ) ) {
+			return;
+		}
+		// phpcs:disable WordPress.Security.NonceVerification.Recommended -- Read only navigation parameters.
+		$page    = isset( $_GET['page'] ) && is_string( $_GET['page'] ) ? sanitize_key( wp_unslash( $_GET['page'] ) ) : '';
+		$tab     = isset( $_GET['tab'] ) && is_string( $_GET['tab'] ) ? sanitize_key( wp_unslash( $_GET['tab'] ) ) : '';
+		$section = isset( $_GET['section'] ) && is_string( $_GET['section'] ) ? sanitize_key( wp_unslash( $_GET['section'] ) ) : '';
+		// phpcs:enable WordPress.Security.NonceVerification.Recommended
+		if ( 'wc-settings' !== $page || ! in_array( $tab, array( 'checkout', 'general' ), true ) ) {
+			return;
+		}
+		if ( 'checkout' === $tab && '' !== $section ) {
+			return; // The gateway settings themselves display this notice.
+		}
+		$message = self::unsupported_currency_message();
+		if ( '' !== $message ) {
+			echo '<div class="notice notice-warning"><p>' . esc_html( $message ) . '</p></div>';
+		}
+	}
+
+	/**
+	 * Display gateway settings with a currency notice when needed.
+	 */
+	#[\ReturnTypeWillChange]
+	public function admin_options() {
+		$message = self::unsupported_currency_message();
+		if ( '' !== $message ) {
+			echo '<div class="notice notice-warning inline"><p>' . esc_html( $message ) . '</p></div>';
+		}
+		parent::admin_options();
+	}
+
+	/**
+	 * Text of the note shown to buyers when the store currency is unsupported and the gateway is enabled.
+	 */
+	public function unsupported_currency_buyer_message(): string {
+		$enabled = function_exists( 'get_option' ) ? get_option( 'woocommerce_kasgate_pay_settings', array() ) : array();
+		$enabled = is_array( $enabled ) && isset( $enabled['enabled'] ) ? $enabled['enabled'] : $this->get_option( 'enabled', 'no' );
+		if ( 'yes' !== $enabled || '' === self::unsupported_currency_message() ) {
+			return '';
+		}
+		$currency = strtoupper( (string) get_woocommerce_currency() );
+		return sprintf(
+			/* translators: %s: store currency */
+			__( 'KasGate Pay is not available for %s. Please choose another payment method.', 'kasgate-pay-for-woocommerce' ),
+			$currency
+		);
+	}
+
+	/**
+	 * Show buyers a note on the classic checkout when KasGate Pay cannot use the store currency.
+	 */
+	public function currency_checkout_notice(): void {
+		$message = $this->unsupported_currency_buyer_message();
+		if ( '' !== $message ) {
+			echo '<p class="kasgate-pay-currency-notice">' . esc_html( $message ) . '</p>';
+		}
+	}
+
+	/**
+	 * Show the same note on the Checkout block.
+	 *
+	 * @param string $content Rendered block.
+	 */
+	public function currency_checkout_block_notice( $content ) {
+		$message = $this->unsupported_currency_buyer_message();
+		if ( '' !== $message ) {
+			return '<p class="kasgate-pay-currency-notice">' . esc_html( $message ) . '</p>' . $content;
+		}
+		return $content;
+	}
+
+	/**
+	 * Extra checkout description for supported currencies other than USD.
+	 */
+	public function currency_description_note(): string {
+		$currency = function_exists( 'get_woocommerce_currency' ) ? strtoupper( (string) get_woocommerce_currency() ) : 'USD';
+		if ( 'USD' === $currency || ! self::is_supported_currency( $currency ) ) {
+			return '';
+		}
+		$note = sprintf(
+			/* translators: %s: store currency */
+			__( 'Your order price stays in %s. KasGate Pay quotes the KAS amount and locks the rate for 900 seconds.', 'kasgate-pay-for-woocommerce' ),
+			$currency
+		);
+		if ( in_array( $this->settlement_asset(), array( 'USDC', 'USDT' ), true ) ) {
+			$note .= ' ' . sprintf(
+				/* translators: %s: USDC or USDT */
+				__( 'The store receives %s, which is pegged to USD.', 'kasgate-pay-for-woocommerce' ),
+				$this->settlement_asset()
+			);
+		}
+		return $note;
+	}
+
+	/**
+	 * Gateway description shown to buyers.
+	 */
+	#[\ReturnTypeWillChange]
+	public function get_description() {
+		$description = (string) parent::get_description();
+		$note        = $this->currency_description_note();
+		if ( '' === $note ) {
+			return $description;
+		}
+		return trim( $description . ' ' . ( function_exists( 'esc_html' ) ? esc_html( $note ) : $note ) );
 	}
 
 	/**
@@ -442,8 +598,22 @@ class KasGate_Pay_WC_Gateway extends WC_Payment_Gateway {
 			wc_add_notice( esc_html__( 'Order not found.', 'kasgate-pay-for-woocommerce' ), 'error' );
 			return $failure;
 		}
-		if ( 'USD' !== $order->get_currency() ) {
-			wc_add_notice( esc_html__( 'KasGate Pay currently accepts orders priced in USD only.', 'kasgate-pay-for-woocommerce' ), 'error' );
+		$store_currency = function_exists( 'get_woocommerce_currency' ) ? strtoupper( (string) get_woocommerce_currency() ) : 'USD';
+		$order_currency = (string) $order->get_currency();
+		$payment_currency = 'USD';
+		if ( self::is_supported_currency( $store_currency ) && $store_currency === $order_currency ) {
+			$payment_currency = $store_currency;
+		} elseif ( 'USD' !== $order_currency ) {
+			wc_add_notice(
+				esc_html(
+					sprintf(
+						/* translators: %s: order currency */
+						__( 'KasGate Pay is not available for this order in %s. Please choose another payment method.', 'kasgate-pay-for-woocommerce' ),
+						$order_currency
+					)
+				),
+				'error'
+			);
 			return $failure;
 		}
 		if ( ! self::order_allows_payment(
@@ -460,9 +630,22 @@ class KasGate_Pay_WC_Gateway extends WC_Payment_Gateway {
 			wc_add_notice( esc_html__( 'KasGate Pay is not available right now. Please choose another payment method.', 'kasgate-pay-for-woocommerce' ), 'error' );
 			return $failure;
 		}
-		$amount = self::format_usd_amount( $order->get_total() );
+		$amount = kasgate_pay_format_fiat_amount( $order->get_total(), $payment_currency );
 		if ( null === $amount ) {
-			wc_add_notice( esc_html__( 'This order total cannot be paid with KasGate Pay (supported range: 0.01 to 10,000.00 USD).', 'kasgate-pay-for-woocommerce' ), 'error' );
+			if ( 'USD' === $payment_currency ) {
+				wc_add_notice( esc_html__( 'This order total cannot be paid with KasGate Pay (supported range: 0.01 to 10,000.00 USD).', 'kasgate-pay-for-woocommerce' ), 'error' );
+			} else {
+				wc_add_notice(
+					esc_html(
+						sprintf(
+							/* translators: %s: order currency */
+							__( 'This order total cannot be paid with KasGate Pay. The order must have a positive amount in %s without extra decimal places. Please choose another payment method.', 'kasgate-pay-for-woocommerce' ),
+							$payment_currency
+						)
+					),
+					'error'
+				);
+			}
 			return $failure;
 		}
 		$gateway_url  = $this->gateway_url();
@@ -477,7 +660,11 @@ class KasGate_Pay_WC_Gateway extends WC_Payment_Gateway {
 		$existing_amount = (string) $order->get_meta( self::META_AMOUNT, true );
 		$existing_asset  = (string) $order->get_meta( '_kasgate_pay_settlement_asset', true );
 		$existing_net    = (string) $order->get_meta( self::META_NETWORK, true );
-		if ( self::can_reuse_link( $existing_slug, $existing_amount, $amount, $existing_asset, $this->settlement_asset(), $existing_net, $this->expected_network() ) && ! $order->is_paid() ) {
+		$existing_currency = (string) $order->get_meta( self::META_CURRENCY, true );
+		if ( '' === $existing_currency ) {
+			$existing_currency = 'USD'; // Links created before local currency support.
+		}
+		if ( $existing_currency === $payment_currency && self::can_reuse_link( $existing_slug, $existing_amount, $amount, $existing_asset, $this->settlement_asset(), $existing_net, $this->expected_network() ) && ! $order->is_paid() ) {
 			return array(
 				'result'   => 'success',
 				'redirect' => $checkout_url . '/pay/' . rawurlencode( $existing_slug ),
@@ -496,13 +683,17 @@ class KasGate_Pay_WC_Gateway extends WC_Payment_Gateway {
 		$slug         = 'wc-' . $order_number . '-' . bin2hex( random_bytes( 6 ) );
 		$store_name   = wp_specialchars_decode( (string) get_bloginfo( 'name' ), ENT_QUOTES );
 
-		$result = $client->create_payment_link(
+		$arguments = array(
 			$slug,
 			sprintf( 'Order %s at %s', (string) $order->get_order_number(), $store_name ),
 			self::link_description( (string) $order->get_order_number(), $store_name ),
 			$amount,
-			$this->settlement_asset()
+			$this->settlement_asset(),
 		);
+		if ( 'USD' !== $payment_currency ) {
+			$arguments[] = $payment_currency;
+		}
+		$result = $client->create_payment_link( ...$arguments );
 
 		if ( ! $result['ok'] || ! is_array( $result['data'] ) ) {
 			$this->log( 'payment link creation failed: HTTP ' . $result['status'] . ' ' . $result['error'] );
@@ -519,10 +710,23 @@ class KasGate_Pay_WC_Gateway extends WC_Payment_Gateway {
 			return $failure;
 		}
 
+		if ( 'USD' !== $payment_currency ) {
+			$link_amount = isset( $data['fiat_amount'] ) && is_string( $data['fiat_amount'] ) ? kasgate_pay_format_fiat_amount( $data['fiat_amount'], $payment_currency ) : null;
+			$link_currency = isset( $data['fiat_currency'] ) ? $data['fiat_currency'] : null;
+			if ( $link_currency !== $payment_currency || null === $link_amount || 0 !== kasgate_pay_compare_decimal( $link_amount, $amount )
+				|| ( isset( $data['settlement_asset'] ) && $data['settlement_asset'] !== $this->settlement_asset() ) ) {
+				$this->log( 'payment link response did not match the requested currency, amount or settlement asset' );
+				$client->deactivate_payment_link( $link_id );
+				wc_add_notice( esc_html__( 'KasGate Pay could not start the checkout. Please try again or choose another payment method.', 'kasgate-pay-for-woocommerce' ), 'error' );
+				return $failure;
+			}
+		}
+
 		$previous_link = (string) $order->get_meta( self::META_LINK_ID, true );
 		$order->update_meta_data( self::META_SLUG, $slug );
 		$order->update_meta_data( self::META_LINK_ID, $link_id );
 		$order->update_meta_data( self::META_AMOUNT, $amount );
+		$order->update_meta_data( self::META_CURRENCY, $payment_currency );
 		$order->update_meta_data( self::META_NETWORK, $this->expected_network() );
 		$order->update_meta_data( '_kasgate_pay_settlement_asset', $this->settlement_asset() );
 		$order->set_payment_method( $this->id );
@@ -587,7 +791,11 @@ class KasGate_Pay_WC_Gateway extends WC_Payment_Gateway {
 			$this->respond( 200, 'ok' );
 		}
 
+		$this->currency_retry = false;
 		$this->apply_event( (string) $event['id'], $type, $event['data'] );
+		if ( $this->currency_retry ) {
+			$this->respond( 503, 'currency_verification_unavailable' );
+		}
 		$this->respond( 200, 'ok' );
 	}
 
@@ -788,6 +996,9 @@ class KasGate_Pay_WC_Gateway extends WC_Payment_Gateway {
 				break;
 		}
 
+		if ( $this->currency_retry ) {
+			return; // Do not record the event, so a redelivery can verify it.
+		}
 		$seen[] = $event_id;
 		$order->update_meta_data( self::META_EVENTS, array_slice( $seen, -self::MAX_STORED_EVENTS ) );
 		$order->save();
@@ -839,20 +1050,90 @@ class KasGate_Pay_WC_Gateway extends WC_Payment_Gateway {
 			return;
 		}
 
-		$expected = (string) $order->get_meta( self::META_AMOUNT, true );
-		if ( '' === $expected ) {
-			$expected = (string) self::format_usd_amount( $order->get_total() );
+		$price_currency = (string) $order->get_meta( self::META_CURRENCY, true );
+		if ( '' === $price_currency ) {
+			$price_currency = 'USD'; // Orders created before local currency support.
 		}
-		$current  = self::format_usd_amount( $order->get_total() );
-		$reported = isset( $data['amount_usd'] ) && is_scalar( $data['amount_usd'] ) ? trim( (string) $data['amount_usd'] ) : '';
-		$reported = 1 === preg_match( '/^(0|[1-9][0-9]{0,15})(\.[0-9]{1,2})?$/D', $reported ) ? self::format_usd_amount( $reported ) : null;
+		$reported_currency = 'USD';
 
-		$mismatch = 'USD' !== $order->get_currency()
-			|| null === $reported
-			|| '' === $expected
-			|| null === $current
-			|| 0 !== kasgate_pay_compare_decimal( $reported, $expected )
-			|| 0 !== kasgate_pay_compare_decimal( $reported, $current );
+		if ( 'USD' === $price_currency ) {
+			$expected = (string) $order->get_meta( self::META_AMOUNT, true );
+			if ( '' === $expected ) {
+				$expected = (string) self::format_usd_amount( $order->get_total() );
+			}
+			$current  = self::format_usd_amount( $order->get_total() );
+			$reported = isset( $data['amount_usd'] ) && is_scalar( $data['amount_usd'] ) ? trim( (string) $data['amount_usd'] ) : '';
+			$reported = 1 === preg_match( '/^(0|[1-9][0-9]{0,15})(\.[0-9]{1,2})?$/D', $reported ) ? self::format_usd_amount( $reported ) : null;
+	
+			$mismatch = 'USD' !== $order->get_currency()
+				|| null === $reported
+				|| '' === $expected
+				|| null === $current
+				|| 0 !== kasgate_pay_compare_decimal( $reported, $expected )
+				|| 0 !== kasgate_pay_compare_decimal( $reported, $current );
+		} else {
+			$expected = (string) $order->get_meta( self::META_AMOUNT, true );
+			$current  = kasgate_pay_format_fiat_amount( $order->get_total(), $price_currency );
+			$reported = null;
+			$price    = null;
+
+			if ( array_key_exists( 'fiat_currency', $data ) || array_key_exists( 'fiat_amount', $data ) ) {
+				$price = $data;
+			} else {
+				$link_id     = (string) $order->get_meta( self::META_LINK_ID, true );
+				$gateway_url = $this->gateway_url();
+				$network_ok  = (string) $order->get_meta( self::META_NETWORK, true ) === $this->expected_network();
+				try {
+					if ( null === $gateway_url || ! $network_ok ) {
+						throw new \RuntimeException( 'Gateway configuration does not match the order.' );
+					}
+					$client = new KasGate_Pay_Api_Client( $gateway_url, (string) $this->get_option( 'merchant_api_key', '' ) );
+					$lookup = $client->get_payment_link( $link_id );
+				} catch ( \RuntimeException $e ) {
+					$lookup = array( 'ok' => false, 'status' => 0, 'data' => null, 'error' => 'configuration' );
+				} catch ( \InvalidArgumentException $e ) {
+					$lookup = array( 'ok' => false, 'status' => 0, 'data' => null, 'error' => 'configuration' );
+				}
+				if ( ! $lookup['ok'] || ! is_array( $lookup['data'] ) ) {
+					$this->log( 'Could not verify local currency payment link: HTTP ' . $lookup['status'] . ' ' . $lookup['error'] );
+					$this->currency_retry = true;
+					return;
+				}
+				$link = $lookup['data'];
+				$slug = (string) $order->get_meta( self::META_SLUG, true );
+				$asset = (string) $order->get_meta( '_kasgate_pay_settlement_asset', true );
+				if (
+					( isset( $link['id'] ) ? $link['id'] : null ) === $link_id
+					&& '' !== $slug
+					&& ( isset( $link['slug'] ) ? $link['slug'] : null ) === $slug
+					&& ( isset( $data['order_id'] ) ? $data['order_id'] : null ) === 'link-' . $slug
+					&& ( isset( $link['amount_mode'] ) ? $link['amount_mode'] : null ) === 'fixed'
+					&& ( isset( $link['settlement_asset'] ) ? $link['settlement_asset'] : null ) === $asset
+				) {
+					$price = $link;
+				}
+			}
+
+			$reported_currency = is_array( $price ) && isset( $price['fiat_currency'] ) && is_string( $price['fiat_currency'] ) ? $price['fiat_currency'] : '?';
+			if ( is_array( $price ) && $reported_currency === $price_currency && isset( $price['fiat_amount'] ) && is_string( $price['fiat_amount'] ) ) {
+				$reported = kasgate_pay_format_fiat_amount( $price['fiat_amount'], $price_currency );
+			}
+			$usd = isset( $data['amount_usd'] ) && is_scalar( $data['amount_usd'] ) ? self::format_usd_amount( trim( (string) $data['amount_usd'] ) ) : null;
+			$settlement_asset = (string) $order->get_meta( '_kasgate_pay_settlement_asset', true );
+			$bad_settlement = isset( $data['settlement_currency'] )
+				&& in_array( $settlement_asset, array( 'USDC', 'USDT' ), true )
+				&& 'USD' !== $data['settlement_currency'];
+
+			$mismatch = ! self::is_supported_currency( $price_currency )
+				|| $price_currency !== $order->get_currency()
+				|| null === $reported
+				|| null === $usd
+				|| '' === $expected
+				|| null === $current
+				|| $bad_settlement
+				|| 0 !== kasgate_pay_compare_decimal( $reported, $expected )
+				|| 0 !== kasgate_pay_compare_decimal( $reported, $current );
+		}
 
 		if ( $mismatch ) {
 			$order->update_meta_data( self::META_MISMATCH, 'yes' );
@@ -860,10 +1141,11 @@ class KasGate_Pay_WC_Gateway extends WC_Payment_Gateway {
 				'on-hold',
 				sprintf(
 					/* translators: 1: amount reported by KasGate, 2: order total */
-					__( 'KasGate Pay: payment received but the amount or currency does not match this order (KasGate reported %1$s USD, order total %2$s %3$s). Please review before fulfilling.', 'kasgate-pay-for-woocommerce' ),
+					__( 'KasGate Pay: payment received but the amount or currency does not match this order (KasGate reported %1$s %4$s, order total %2$s %3$s). Please review before fulfilling.', 'kasgate-pay-for-woocommerce' ),
 					null === $reported ? '?' : $reported,
-					wc_format_decimal( $order->get_total(), 2 ),
-					$order->get_currency()
+					wc_format_decimal( $order->get_total(), 'JPY' === $order->get_currency() ? 0 : 2 ),
+					$order->get_currency(),
+					$reported_currency
 				)
 			);
 			return;
@@ -879,9 +1161,10 @@ class KasGate_Pay_WC_Gateway extends WC_Payment_Gateway {
 		$order->add_order_note(
 			sprintf(
 				/* translators: 1: event type, 2: amount */
-				__( 'KasGate Pay: payment confirmed (%1$s) for %2$s USD.', 'kasgate-pay-for-woocommerce' ),
+				__( 'KasGate Pay: payment confirmed (%1$s) for %2$s %3$s.', 'kasgate-pay-for-woocommerce' ),
 				$type,
-				$reported
+				$reported,
+				$price_currency
 			)
 		);
 	}

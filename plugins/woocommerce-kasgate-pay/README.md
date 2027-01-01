@@ -2,7 +2,7 @@
 
 Accept **KAS, USDC, and USDT** payments in your WooCommerce store through the hosted KasGate Pay checkout with **direct wallet settlement**.
 
-- Buyers are redirected to a hosted KasGate Pay checkout page with a locked USD price, a `kaspa:` QR code and wallet links.
+- Buyers are redirected to a hosted KasGate Pay checkout page with a locked price in your store currency, a `kaspa:` QR code and wallet links.
 - Buyers pay from their own Kaspa wallet. Funds settle **directly to your own payout address**. The plugin never asks for, stores or transmits private keys or seed phrases, and KasGate never holds your funds.
 - Signed **HMAC-SHA256** webhooks mark orders paid automatically once the payment is confirmed on chain.
 - The official KasGate logo, bundled locally as `assets/kasgate-icon.png`, and the official Kaspa coin mark, bundled locally as `assets/kaspa-icon.png`, are shown beside **KasGate Pay** at checkout.
@@ -12,9 +12,17 @@ Accept **KAS, USDC, and USDT** payments in your WooCommerce store through the ho
 
 - WordPress 6.2+ and PHP 8.1+
 - WooCommerce 8.2+
-- A store currency of **USD** (KasGate Pay checkout sessions are priced in USD)
+- A store currency supported by KasGate Pay: USD, EUR, GBP, CAD, AUD, JPY, CHF, NZD, SGD, HKD, SEK, NOK and DKK
 - A KasGate merchant account with a merchant API key (`kg_...`)
 - HTTPS on your store (required for webhook delivery)
+
+## Currencies
+
+The plugin sends the WooCommerce store currency and order total to KasGate Pay as `fiat_currency` and `fiat_amount`. Amounts use the minor units of the currency: JPY uses whole numbers and the other supported currencies use two decimal places. KasGate Pay locks the quote for 900 seconds. The USD value of the order must be between 0.01 and 10,000.00.
+
+If the store uses an unsupported currency, the plugin keeps its previous USD behaviour. It shows a notice in the settings and does not convert the order. Buyers see a note at checkout and can choose another payment method. Existing orders priced in USD can still be paid in USD.
+
+USDC and USDT payouts remain pegged to USD. KasGate Pay converts a price in another currency to USD when it creates the quote.
 
 ## Installation
 
@@ -77,7 +85,7 @@ Guided Store Setup is live on both Testnet 10 and Mainnet. You can still test on
 2. The buyer is redirected to the hosted checkout `<Hosted Checkout Base URL>/pay/<slug>`. When the buyer pays, KasGate opens an ordinary checkout session bound to that link; its `order_id` is `link-<slug>`, which lets the plugin find the WooCommerce order.
 3. KasGate delivers signed webhooks to `/?wc-api=kasgate_pay_webhook`:
    - `payment.detected`: an order note is added.
-   - `payment.confirmed` / `settlement.completed`: the plugin checks that the reported `amount_usd` exactly matches the order total and currency, then calls `$order->payment_complete()`. A mismatch (or a payment for a cancelled order) puts the order **On hold** for review instead.
+   - `payment.confirmed` / `settlement.completed`: the plugin checks that the reported amount and currency exactly match the order total and currency, then calls `$order->payment_complete()`. For USD orders it uses `amount_usd`. For other currencies it uses the original `fiat_amount` and `fiat_currency`, reading the payment link if the webhook does not include them. A mismatch (or a payment for a cancelled order) puts the order **On hold** for review instead.
    - `payment.expired`: an order note is added. The order stays pending because the buyer can refresh the quote or retry payment.
 4. Legacy `pay.*` events (`pay.kas_confirmed`, `pay.stablecoin_settled`, `pay.reconciled`, `pay.refund_created`, `pay.refund_completed`) are handled equivalently if your webhook is subscribed to them.
 

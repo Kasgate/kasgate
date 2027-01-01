@@ -14,7 +14,7 @@ Accept KAS, USDC, and USDT payments in WooCommerce with non-custodial direct wal
 
 KasGate Pay for WooCommerce lets your store accept KAS, USDC, and USDT payments through the hosted KasGate Pay checkout with direct wallet settlement.
 
-* Buyers are redirected to a hosted KasGate Pay checkout page showing a locked USD price, a kaspa: QR code, and wallet payment links.
+* Buyers are redirected to a hosted KasGate Pay checkout page showing a locked price in your store currency, a kaspa: QR code, and wallet payment links.
 * Buyers pay directly from their own Kaspa wallet. Funds settle directly to your own payout address on record with KasGate.
 * Non-custodial by design: KasGate never holds merchant funds, and this plugin never asks for, stores, or transmits private keys or seed phrases.
 * Signed HMAC SHA256 webhooks verify every delivery and automatically mark orders paid once payment is confirmed on chain.
@@ -26,7 +26,7 @@ KasGate Pay for WooCommerce lets your store accept KAS, USDC, and USDT payments 
 
 * WordPress 6.2 or later and PHP 8.1 or later.
 * WooCommerce 8.2 or later.
-* Store currency set to USD.
+* Store currency set to one of: USD, EUR, GBP, CAD, AUD, JPY, CHF, NZD, SGD, HKD, SEK, NOK and DKK.
 * A KasGate merchant account with a merchant API key.
 * HTTPS enabled on your store for webhook delivery.
 
@@ -39,8 +39,9 @@ This plugin connects to KasGate services to create hosted checkout payment links
 * Service URLs: `https://gw.kasgate.app` (Mainnet), `https://gw-testnet.kasgate.app` (Testnet), or a custom HTTPS Gateway URL configured in plugin settings.
 * Purpose: Creates single-use hosted checkout payment links for WooCommerce orders, deactivates superseded payment links when an order total or settlement asset changes, and optionally reads the authenticated merchant profile.
 * Data sent and when:
-  * `POST /v1/pay/links` is sent when a buyer clicks Place Order with KasGate Pay selected at checkout. It sends your merchant API key in the Authorization Bearer header, a generated single-use link slug, the order number and store name as the link title and description, the fixed USD order total, the currency (`USD`), and your configured settlement asset (`KAS`, `USDC`, or `USDT`). No buyer personal details, private keys, or seed phrases are sent.
+  * `POST /v1/pay/links` is sent when a buyer clicks Place Order with KasGate Pay selected at checkout. It sends your merchant API key in the Authorization Bearer header, a generated link slug that can be used once, the order number and store name as the link title and description, the fixed order total, the store currency, and your configured settlement asset (`KAS`, `USDC`, or `USDT`). No buyer personal details, private keys, or seed phrases are sent.
   * `DELETE /v1/pay/links/{link_id}` is sent when a new payment link replaces an earlier unused link for the same order. It sends your merchant API key and the previous link ID.
+  * `GET /v1/pay/links/{link_id}` is sent when a signed payment webhook arrives for an order in a currency other than USD and the webhook does not include the original currency. It sends your merchant API key and the link ID to verify the original amount and currency.
   * `GET /v1/merchants/me` is available in the API client to read the authenticated merchant profile using your merchant API key.
 * Incoming callbacks: KasGate Gateway sends signed HMAC SHA256 HTTP POST webhooks to your store at `/?wc-api=kasgate_pay_webhook` when payments are detected, confirmed, settled, or expired.
 * Terms of Service: https://kasgate.app/legal/terms
@@ -49,7 +50,7 @@ This plugin connects to KasGate services to create hosted checkout payment links
 = KasGate Hosted Checkout =
 
 * Service URLs: `https://kasgate.app` (Mainnet), `https://testnet.kasgate.app` (Testnet), or a custom HTTPS Hosted Checkout Base URL configured in plugin settings.
-* Purpose: Displays the hosted payment page with the locked USD price, Kaspa QR code, and wallet links so the buyer can pay from their own wallet.
+* Purpose: Displays the hosted payment page with the locked price in your store currency, Kaspa QR code, and wallet links so the buyer can pay from their own wallet.
 * Data sent and when: After the payment link is created at checkout, the buyer is redirected to `{checkout_base_url}/pay/{slug}`, passing only the single-use payment link slug in the URL. For USDC or USDT settlement, the buyer enters their own Kaspa refund address directly on the hosted checkout page.
 * Terms of Service: https://kasgate.app/legal/terms
 * Privacy Policy: https://kasgate.app/legal/privacy
@@ -79,7 +80,15 @@ No. KasGate Pay is non-custodial. Buyers pay from their own Kaspa wallet and fun
 
 = Which currencies are supported? =
 
-KasGate Pay checkout sessions are priced in USD. The payment method is available at checkout when your WooCommerce store currency is set to USD and the order total is between 0.01 and 10,000.00 USD.
+KasGate Pay supports USD, EUR, GBP, CAD, AUD, JPY, CHF, NZD, SGD, HKD, SEK, NOK and DKK. The plugin sends your WooCommerce store currency and the exact order total for your currency to KasGate Pay. JPY amounts are whole numbers. KasGate Pay creates the quote and locks it for 900 seconds. The value of each order must be between 0.01 and 10,000.00 USD.
+
+If your store uses another currency, KasGate Pay keeps its previous USD behaviour. The plugin settings show a notice, and KasGate Pay is hidden from checkout unless an order is priced in USD. The plugin does not convert unsupported currencies itself.
+
+USDC and USDT payouts remain pegged to USD. When an order is in another supported currency, KasGate Pay converts its price to USD at the quoted rate for the stablecoin payout.
+
+= What happens if my store currency is not supported? =
+
+KasGate Pay does not appear as a payment option for orders in that currency, and buyers are told to choose another payment method. Change your store currency under WooCommerce, Settings, General to one of the supported currencies to offer KasGate Pay.
 
 = How do refunds work? =
 
@@ -100,6 +109,7 @@ Yes. KasGate Pay appears as a payment method on both the Checkout block and the 
 == Changelog ==
 
 = 1.0.0 =
+* Added support for store currencies other than USD, including JPY with no decimal places.
 * Avoid duplicate order completion and notes when several payment webhooks arrive for the same order.
 * Added support for the WooCommerce Cart and Checkout blocks alongside the classic checkout.
 * Initial release of KasGate Pay for WooCommerce.

@@ -227,6 +227,10 @@ function renderGuideMarkdown(slug: string, env: NetEnv): string | null {
         "3. In WooCommerce Settings > Payments > KasGate Pay, enter your merchant API key and gateway URL (`" + env.gw + "`).",
         "4. Copy the webhook signing secret from the plugin settings into your KasGate dashboard webhook tab.",
         "5. Choose your preferred payout rail (Direct KAS, USDC on Base, USDT on Base, USDT on BNB, or USDT on Solana) and run a test order.",
+        "",
+        "## Store Currencies",
+        "",
+        "KasGate Pay supports USD, EUR, GBP, CAD, AUD, JPY, CHF, NZD, SGD, HKD, SEK, NOK and DKK and sends the WooCommerce store currency with each order. The quote is locked for 900 seconds. For any other store currency, the plugin settings show a notice and KasGate Pay accepts only orders priced in USD. USDC and USDT payouts remain pegged to USD.",
         ...guidedStoreSetupMarkdown("woocommerce"),
       ].join("\n");
 

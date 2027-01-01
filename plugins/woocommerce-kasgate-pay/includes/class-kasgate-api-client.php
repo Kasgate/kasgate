@@ -233,16 +233,28 @@ if ( ! class_exists( 'KasGate_Pay_Api_Client' ) ) {
 		 * @param string $slug             Link slug (lowercase letters, digits, hyphens).
 		 * @param string $title            Link title.
 		 * @param string $description      Link description.
-		 * @param string $amount_usd       Amount as a decimal string with 2 places.
+		 * @param string $amount_usd       Amount as a decimal string with the currency's minor units.
 		 * @param string $settlement_asset KAS, USDC or USDT.
+		 * @param string $fiat_currency    Currency of the price. Defaults to USD.
 		 * @return array{ok: bool, status: int, data: array<string, mixed>|null, error: string}
 		 */
-		public function create_payment_link( string $slug, string $title, string $description, string $amount_usd, string $settlement_asset ): array {
+		public function create_payment_link( string $slug, string $title, string $description, string $amount_usd, string $settlement_asset, string $fiat_currency = 'USD' ): array {
 			$settlement_asset = strtoupper( $settlement_asset );
 			if ( 1 !== preg_match( '/^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/D', $slug ) ) {
 				return array( 'ok' => false, 'status' => 0, 'data' => null, 'error' => 'invalid_slug' );
 			}
-			if ( 1 !== preg_match( '/^(0|[1-9][0-9]{0,15})\.[0-9]{2}$/D', $amount_usd ) ) {
+			$fiat_currency = strtoupper( trim( $fiat_currency ) );
+			if ( ! in_array( $fiat_currency, array( 'USD', 'EUR', 'GBP', 'CAD', 'AUD', 'JPY', 'CHF', 'NZD', 'SGD', 'HKD', 'SEK', 'NOK', 'DKK' ), true ) ) {
+				return array( 'ok' => false, 'status' => 0, 'data' => null, 'error' => 'unsupported_currency' );
+			}
+			if ( 'USD' === $fiat_currency ) {
+				$valid_amount = 1 === preg_match( '/^(0|[1-9][0-9]{0,15})\.[0-9]{2}$/D', $amount_usd );
+			} elseif ( 'JPY' === $fiat_currency ) {
+				$valid_amount = 1 === preg_match( '/^[1-9][0-9]{0,11}$/D', $amount_usd );
+			} else {
+				$valid_amount = 1 === preg_match( '/^(0|[1-9][0-9]{0,11})\.[0-9]{2}$/D', $amount_usd );
+			}
+			if ( ! $valid_amount ) {
 				return array( 'ok' => false, 'status' => 0, 'data' => null, 'error' => 'invalid_amount' );
 			}
 			if ( ! in_array( $settlement_asset, array( 'KAS', 'USDC', 'USDT' ), true ) ) {
@@ -254,11 +266,24 @@ if ( ! class_exists( 'KasGate_Pay_Api_Client' ) ) {
 				'description'      => self::clip( $description, 500 ),
 				'amount_mode'      => 'fixed',
 				'fiat_amount'      => $amount_usd,
-				'fiat_currency'    => 'USD',
+				'fiat_currency'    => $fiat_currency,
 				'settlement_asset' => $settlement_asset,
 				'reusable'         => false,
 			);
 			return $this->request( 'POST', '/v1/pay/links', $body );
+		}
+
+		/**
+		 * Read a payment link owned by the authenticated merchant.
+		 *
+		 * @param string $link_id Payment link ID.
+		 * @return array{ok: bool, status: int, data: array<string, mixed>|null, error: string}
+		 */
+		public function get_payment_link( string $link_id ): array {
+			if ( 1 !== preg_match( '/^[0-9a-fA-F-]{36}$/D', $link_id ) ) {
+				return array( 'ok' => false, 'status' => 0, 'data' => null, 'error' => 'invalid_link_id' );
+			}
+			return $this->request( 'GET', '/v1/pay/links/' . rawurlencode( $link_id ) );
 		}
 
 		/**

@@ -217,8 +217,8 @@ check( 'admin script handles match frontend', $integration->get_payment_method_s
 
 // is_active mirrors the classic gateway availability.
 check( 'active when classic gateway is available', $gateway->is_available() && $integration->is_active() );
-$GLOBALS['kg_currency'] = 'EUR';
-check( 'inactive when classic gateway is unavailable (non USD)', ! $gateway->is_available() && ! $integration->is_active() );
+$GLOBALS['kg_currency'] = 'THB';
+check( 'inactive when classic gateway is unavailable (unsupported currency)', ! $gateway->is_available() && ! $integration->is_active() );
 $GLOBALS['kg_currency'] = 'USD';
 $gateway->settings['enabled'] = 'no';
 $gateway->enabled             = 'no';
