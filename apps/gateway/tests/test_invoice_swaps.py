@@ -20,7 +20,13 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import Settings, get_settings
-from app.invoice_swaps_service import InvoiceSwapError, _record_outreach_lead_if_eligible, normalize_public_store_domain
+from app.invoice_swaps_service import (
+    InvoiceSwapError,
+    _amount_out_of_range,
+    _record_outreach_lead_if_eligible,
+    build_config_response,
+    normalize_public_store_domain,
+)
 from app.models import (
     ExternalInvoiceEvent,
     ExternalInvoicePayment,
@@ -80,13 +86,58 @@ async def test_config_returns_four_active_rails_and_zero_fee(client: httpx.Async
     assert data["simulated"] is True
     assert data["network"] == "kaspa:testnet-10"
     assert data["limits"]["platform_fee_bps"] == 0
-    assert data["limits"]["partner_commission_bps"] == 0
+    assert "partner_commission_bps" not in data["limits"]
+    assert "commission" not in resp.text.lower()
+    assert data["limits"]["min_payment_usd"] == "0"
+    assert data["limits"]["min_payment_usd_exclusive"] is True
+    assert data["limits"]["max_payment_usd"] == "250"
+    assert data["limits"]["min_deposit_kas"] == "5"
     rails = {r["rail"]: r for r in data["rails"]}
     assert set(rails.keys()) == {"base:usdc", "base:usdt", "bnb:usdt", "solana:usdt"}
     assert rails["base:usdc"]["x402_supported"] is True
     assert rails["base:usdt"]["x402_supported"] is False
     assert rails["bnb:usdt"]["x402_supported"] is False
     assert rails["solana:usdt"]["x402_supported"] is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("amount", ["300.00", "100.01", "0", "-1", "abc", "0.01", "1.1234567"])
+async def test_amount_errors_report_active_limits(
+    client: httpx.AsyncClient, override_settings: Any, amount: str
+) -> None:
+    override_settings(swap_beta_max_checkout_usd="100")
+    config = await client.get("/v1/invoice-swaps/config")
+    assert config.status_code == 200
+    assert config.json()["limits"]["max_payment_usd"] == "100"
+    response = await client.post("/v1/invoice-swaps/quotes", json=_quote_payload(amount=amount))
+    assert response.status_code == 422, response.text
+    body = response.json()
+    assert body["error"] == "amount_out_of_range"
+    assert "greater than $0" in body["message"]
+    assert "no more than $100" in body["message"]
+    assert body["detail"] == {
+        "min_payment_usd": "0",
+        "min_payment_usd_exclusive": True,
+        "max_payment_usd": "100",
+        "min_deposit_kas": "5",
+    }
+
+
+def test_live_amount_error_reports_quote_limits() -> None:
+    settings = get_settings().model_copy(
+        update={"swap_provider_mode": "live", "swap_beta_max_checkout_usd": Decimal("180")}
+    )
+    error = _amount_out_of_range(settings, min_deposit_kas=Decimal("7.5"), max_deposit_kas=Decimal("4000"))
+    assert error.status_code == 422
+    assert error.detail is not None
+    assert error.detail.min_deposit_kas == "7.5"
+    assert error.detail.max_deposit_kas == "4000"
+    assert "no more than $180" in error.message
+    assert "at least 7.5 KAS and no more than 4000 KAS" in error.message
+
+    live = build_config_response(settings).model_dump(mode="json")
+    assert live["limits"]["min_deposit_kas"] is None
+    assert "partner_commission_bps" not in live["limits"]
 
 
 @pytest.mark.asyncio

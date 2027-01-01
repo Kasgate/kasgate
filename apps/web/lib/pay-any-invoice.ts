@@ -33,7 +33,7 @@ export const OUTREACH_OPT_IN_LABEL = "Share this store's website with KasGate so
 export const KASPA_FEE_NOTICE = "Your wallet pays the Kaspa network fee separately, at cost.";
 export const NO_KASGATE_FEE_NOTICE = "KasGate adds no fee to this payment.";
 
-/** The Swap Spread note exactly as published on /legal/fees. */
+/** The Swap spread note exactly as published on /legal/fees. */
 export const SWAP_SPREAD_NOTE =
   "Stablecoin (USDC / USDT) payouts only, via our swap liquidity partner. The spread is inside the swap deposit. The locked fixed-rate quote includes conversion, network and swap liquidity partner costs, and the exact KAS sent and the exact stablecoin received are shown before you confirm.";
 export { SWAP_SPREAD_LABEL };
@@ -55,7 +55,10 @@ export interface InvoiceSwapConfig {
   network: string;
   rails: InvoiceRail[];
   limits: {
+    min_payment_usd: string;
+    min_payment_usd_exclusive: boolean;
     max_payment_usd: string;
+    min_deposit_kas: string | null;
     min_invoice_ttl_seconds: number;
     max_quote_ttl_seconds: number;
     send_close_buffer_seconds: number;
@@ -158,6 +161,9 @@ const STATUSES: readonly string[] = [
 type Rec = Record<string, unknown>;
 const isRec = (v: unknown): v is Rec => typeof v === "object" && v !== null && !Array.isArray(v);
 const str = (v: unknown): string | null => (typeof v === "string" ? v : null);
+function limitAmount(v: unknown): string | null {
+  return typeof v === "string" && /^[0-9]+(?:[.][0-9]+)?$/.test(v) ? v : null;
+}
 const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
 
 /** Parses GET /v1/invoice-swaps/config. Returns null when the shape is not what the gateway documents. */
@@ -183,7 +189,10 @@ export function parseInvoiceSwapConfig(raw: unknown): InvoiceSwapConfig | null {
     network: str(raw.network) ?? "",
     rails,
     limits: {
+      min_payment_usd: limitAmount(limits.min_payment_usd) ?? "",
+      min_payment_usd_exclusive: limits.min_payment_usd_exclusive !== false,
       max_payment_usd: str(limits.max_payment_usd) ?? "",
+      min_deposit_kas: limitAmount(limits.min_deposit_kas),
       min_invoice_ttl_seconds: num(limits.min_invoice_ttl_seconds) ?? 240,
       max_quote_ttl_seconds: num(limits.max_quote_ttl_seconds) ?? 900,
       send_close_buffer_seconds: num(limits.send_close_buffer_seconds) ?? 60,
@@ -299,7 +308,7 @@ export interface FeePreviewLine {
 }
 
 /**
- * Fee preview for a quote. The Swap Spread is shown as an included cost, as /legal/fees describes it.
+ * Fee preview for a quote. The Swap spread is shown as an included cost, as /legal/fees describes it.
  * No KasGate fee line is added: the gateway reports platform_fee_kas as 0 for this feature.
  */
 export function feePreviewLines(quote: {
@@ -534,10 +543,40 @@ const ERROR_TEXT: Record<string, string> = {
   rate_limited: "Too many requests. Please wait a moment and try again.",
 };
 
+/** Payment limits from the public configuration. No fallback amounts are invented when a value is missing. */
+export function invoiceLimitsText(limits: InvoiceSwapConfig["limits"] | null | undefined): string | undefined {
+  if (!limits) return undefined;
+  const minimum = limitAmount(limits.min_payment_usd);
+  const maximum = limitAmount(limits.max_payment_usd);
+  const parts: string[] = [];
+  if (minimum !== null && maximum !== null) {
+    parts.push(
+      limits.min_payment_usd_exclusive
+        ? "The invoice amount must be greater than $" + minimum + " and no more than $" + maximum + "."
+        : "The invoice amount must be at least $" + minimum + " and no more than $" + maximum + ".",
+    );
+  } else if (maximum !== null) {
+    parts.push("The invoice amount must be no more than $" + maximum + ".");
+  }
+  const kas = limitAmount(limits.min_deposit_kas);
+  if (kas !== null) {
+    parts.push("The KAS deposit must be at least " + kas + " KAS.");
+  } else if (minimum !== null && maximum !== null) {
+    parts.push("Additional KAS deposit limits depend on the quote.");
+  }
+  return parts.length ? parts.join(" ") : undefined;
+}
+
 /** Buyer friendly message for a gateway error body {error, message}. Gateway messages are shown as plain text only. */
 export function errorText(status: number, body: unknown): string {
   if (isRec(body)) {
     const code = str(body.error);
+    if (code === "amount_out_of_range" && isRec(body.detail)) {
+      const message = str(body.message);
+      if (message && limitAmount(body.detail.min_payment_usd) !== null && limitAmount(body.detail.max_payment_usd) !== null) {
+        return message.slice(0, 600);
+      }
+    }
     if (code && ERROR_TEXT[code]) return ERROR_TEXT[code];
     const message = str(body.message);
     if (message && code !== "invalid_request") return message.slice(0, 300);

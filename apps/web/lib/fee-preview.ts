@@ -5,14 +5,14 @@
  *   1. Call / Order      merchant amount (USD and KAS)
  *   2. KasGate Fee       Pay: 0% under 26.67 KAS, 0.75% from 26.67 KAS; 402 / GateKeeper: 1.0%
  *   3. L1 Network Fee    estimated, paid at cost to Kaspa miners (KasGate keeps none of it)
- *   4. Swap Spread       stablecoin swaps only (swap liquidity partner), included in the locked fixed-rate quote
+ *   4. Swap spread       stablecoin swaps only (swap liquidity partner), included in the locked fixed-rate quote
  */
 import { platformFeeSompi, sompiToKas } from "./kasgate-pay";
 import { computeFeeSplit, parseKasToSompi, sompiToKasPlain } from "./sompi";
 
 export const PAY_FEE_RULE_TEXT = "0% under 26.67 KAS, 0.75% from 26.67 KAS";
 export const GATEKEEPER_FEE_RULE_TEXT = "1.0%";
-export const SWAP_SPREAD_LABEL = "Swap Spread";
+export const SWAP_SPREAD_LABEL = "Swap spread";
 export const SWAP_PARTNER_FEE_BPS = 40;
 /** The Pay fee waiver cut-off as written in public copy (26.67 KAS = 0.2 KAS minimum / 0.75%). */
 export const PAY_WAIVER_CUTOFF_KAS = "26.67";

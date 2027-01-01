@@ -142,7 +142,7 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10", opt
   var STABLE_EVENT = "kasgate-pay:stablecoin-settled";
   var REFUND_HELP = "A " + NET_NAME + " address you own (" + KASPA_HRP + ":\u2026). If the swap cannot complete, the provider refunds your KAS here. Never enter a KasGate treasury, exchange deposit or merchant address.";
   var PAY_FEE_RULE = "0% under 26.67 KAS, 0.75% from 26.67 KAS";
-  var SWAP_SPREAD_LABEL = "Swap Spread";
+  var SWAP_SPREAD_LABEL = "Swap spread";
   // Typical Kaspa L1 network fee (estimate only; the buyer's wallet sets the real fee and pays it to miners at cost).
   var L1_FEE_ESTIMATE_SOMPI = "10000";
   // Legal pages live on the KasGate web origin that serves this script, never on a gateway API host (data-api-base).
@@ -1457,7 +1457,7 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10", opt
     ]);
     var orderLine = orderId || invoiceId ? h("div", { className: "sub mono", "data-kasgate-order": "", text: (orderId ? "Order " + orderId : "") + (orderId && invoiceId ? " \u00b7 " : "") + (invoiceId ? "Invoice " + invoiceId : "") }) : null;
 
-    // ---- Pre-sign fee preview (Call / Order, KasGate Fee, L1 Network Fee, Swap Spread) ----
+    // ---- Pre-sign fee preview (Call / Order, KasGate Fee, L1 Network Fee, Swap spread) ----
     function feePreview(kind) {
       var rows = {};
       function line(key, label) {
@@ -2240,7 +2240,7 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10", opt
         st.rateExpired = true;
         enableActions(false);
         countdownEl.textContent = formatCountdown(0);
-        lockMsg.textContent = "Rate lock expired \u2014 refresh quote";
+        lockMsg.textContent = "Rate lock expired. Refresh quote";
         lockMsg.className = "msg err";
         refreshBtn.removeAttribute("hidden");
         setStatus("This quote expired. Refresh the quote to start a new checkout.", "err");
@@ -2806,7 +2806,7 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10", opt
     }
     function setHidden(el, on) { if (on) el.setAttribute("hidden", "hidden"); else el.removeAttribute("hidden"); }
     var KAS_RECEIVED_TITLE = "Payment received on Kaspa";
-    var KAS_RECEIVED_SUB = "Your KAS payment is confirmed on-chain. USDC is settling to the merchant in the background (~2\u20133 min) \u2014 you can safely close this window.";
+    var KAS_RECEIVED_SUB = "Your KAS payment is confirmed on-chain. USDC is settling to the merchant in the background (about 2 to 3 min). You can safely close this window.";
     /**
      * 1-output USDC checkout only. Buyer-facing view switch: once the KAS payment is on Kaspa L1, replace the payment
      * request (QR, deposit address, countdown, txid fallback) with a confirmed state. Backend status is untouched.

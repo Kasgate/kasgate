@@ -10,6 +10,7 @@ import {
   errorText,
   expiryText,
   feePreviewLines,
+  invoiceLimitsText,
   formatCountdown,
   normalizeStoreDomain,
   pageAvailability,
@@ -32,7 +33,7 @@ const config = (over = {}) => ({
     { rail: "bnb_usdt", chain: "bnb", asset: "USDT", decimals: 18, x402_supported: false },
     { rail: "solana_usdt", chain: "solana", asset: "USDT", decimals: 6, x402_supported: false },
   ],
-  limits: { max_payment_usd: "250", min_invoice_ttl_seconds: 240, max_quote_ttl_seconds: 900, send_close_buffer_seconds: 60, platform_fee_bps: 0, partner_commission_bps: 0 },
+  limits: { max_payment_usd: "250", min_invoice_ttl_seconds: 240, max_quote_ttl_seconds: 900, send_close_buffer_seconds: 60, platform_fee_bps: 0 },
   ...over,
 });
 
@@ -75,17 +76,17 @@ function render(items) {
   return JSON.parse(out.stdout);
 }
 
-test("fee preview shows the Swap Spread line as /legal/fees describes it, with no KasGate fee and no partner names", () => {
+test("fee preview shows the Swap spread line as /legal/fees describes it, with no KasGate fee and no partner names", () => {
   const lines = feePreviewLines(quote);
-  assert.deepEqual(lines.map((l) => l.label), ["Store receives", "You send", "Swap Spread"]);
+  assert.deepEqual(lines.map((l) => l.label), ["Store receives", "You send", "Swap spread"]);
   const spread = lines[2];
   assert.equal(spread.note, SWAP_SPREAD_NOTE);
   const fees = readFileSync("app/legal/fees/page.tsx", "utf8");
-  assert.ok(fees.includes("SWAP_SPREAD_LABEL"), "fees page uses the shared Swap Spread label");
+  assert.ok(fees.includes("SWAP_SPREAD_LABEL"), "fees page uses the shared Swap spread label");
   assert.ok(SWAP_SPREAD_NOTE.startsWith("Stablecoin (USDC / USDT) payouts only, via our swap liquidity partner."));
   assert.ok(SWAP_SPREAD_NOTE.includes("The spread is inside the swap deposit."));
   const [html] = render([{ kind: "fee", quote }]);
-  assert.ok(html.includes("Swap Spread"));
+  assert.ok(html.includes("Swap spread"));
   assert.ok(html.includes("Included in the KAS amount (0.5%)"));
   assert.ok(html.includes("The spread is inside the swap deposit."));
   assert.ok(!/KasGate Fee/i.test(html));
@@ -206,7 +207,7 @@ test("page and docs stay out of the sitemap, llms files and docs hub listing", (
   for (const t of [false, true]) {
     const md = getDocMarkdown("/docs/pay-any-invoice", t);
     assert.ok(md && md.startsWith("# Pay any invoice with KAS"));
-    assert.ok(md.includes("Swap Spread"));
+    assert.ok(md.includes("Swap spread"));
     assert.ok(!/[\u2014\u2013]/.test(md));
     assert.ok(!/\bv2\b|beta/i.test(md));
   }
@@ -219,4 +220,49 @@ test("public copy has no dashes in prose", () => {
     assert.ok(!/[\u2014\u2013]/.test(src), f + " has a dash character");
     assert.ok(!/change[\s_-]?now|changelly/i.test(src), f + " names a partner");
   }
+});
+
+test("payment form limits come from the public configuration", () => {
+  const base = config();
+  const parsed = parseInvoiceSwapConfig({
+    ...base,
+    limits: { ...base.limits, min_payment_usd: "0", min_payment_usd_exclusive: true, max_payment_usd: "180", min_deposit_kas: "7", partner_commission_bps: 0 },
+  });
+  assert.ok(parsed);
+  assert.equal(
+    invoiceLimitsText(parsed.limits),
+    "The invoice amount must be greater than $0 and no more than $180. The KAS deposit must be at least 7 KAS.",
+  );
+  assert.ok(!JSON.stringify(parsed).includes("partner_commission_bps"));
+  const live = parseInvoiceSwapConfig({
+    ...base,
+    simulated: false,
+    limits: { ...base.limits, min_payment_usd: "0", min_payment_usd_exclusive: true, max_payment_usd: "90", min_deposit_kas: null },
+  });
+  assert.ok(live);
+  assert.equal(
+    invoiceLimitsText(live.limits),
+    "The invoice amount must be greater than $0 and no more than $90. Additional KAS deposit limits depend on the quote.",
+  );
+  assert.equal(invoiceLimitsText(null), undefined);
+  const form = readFileSync("components/pay-any-invoice.tsx", "utf8");
+  assert.ok(form.includes("hint={invoiceLimitsText(config?.limits)}"));
+
+  const message = "The invoice amount must be greater than $0 and no more than $180.";
+  assert.equal(
+    errorText(422, {
+      error: "amount_out_of_range",
+      message,
+      detail: { min_payment_usd: "0", min_payment_usd_exclusive: true, max_payment_usd: "180" },
+    }),
+    message,
+  );
+});
+
+test("payment limit documentation appears in the page and its markdown mirror", () => {
+  const html = readFileSync("app/docs/pay-any-invoice/page.tsx", "utf8");
+  for (const value of ["greater than $0", "$250 per payment", "at least 5 KAS"]) {
+    assert.ok(html.includes(value), value);
+  }
+  assert.ok(!html.includes("partner_commission_bps"));
 });

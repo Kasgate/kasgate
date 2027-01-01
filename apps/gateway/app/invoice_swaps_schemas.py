@@ -50,14 +50,16 @@ class InvoiceSwapRailInfo(StrictInvoiceModel):
 
 
 class InvoiceSwapLimitsInfo(StrictInvoiceModel):
+    min_payment_usd: str
+    min_payment_usd_exclusive: bool
     max_payment_usd: str
+    min_deposit_kas: str | None
     daily_recipient_cap_usd: str
     daily_global_cap_usd: str
     min_invoice_ttl_seconds: int
     max_quote_ttl_seconds: int
     send_close_buffer_seconds: int
     platform_fee_bps: int = 0
-    partner_commission_bps: int = 0
 
 
 class InvoiceSwapConfigResponse(StrictInvoiceModel):
@@ -178,6 +180,17 @@ class InvoiceSwapPaymentResponse(StrictInvoiceModel):
     updated_at: datetime
 
 
+class InvoiceSwapAmountLimitDetail(StrictInvoiceModel):
+    min_payment_usd: str
+    min_payment_usd_exclusive: bool
+    max_payment_usd: str
+    min_deposit_kas: str | None = None
+    max_deposit_kas: str | None = None
+    daily_recipient_cap_usd: str | None = None
+    daily_global_cap_usd: str | None = None
+
+
 class InvoiceSwapErrorBody(StrictInvoiceModel):
     error: str
     message: str
+    detail: InvoiceSwapAmountLimitDetail | None = None

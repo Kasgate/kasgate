@@ -92,7 +92,6 @@ describe("pay_invoice_with_kas", () => {
         max_quote_ttl_seconds: 900,
         send_close_buffer_seconds: 60,
         platform_fee_bps: 0,
-        partner_commission_bps: 0,
       },
     };
     quote = {};

@@ -5432,7 +5432,7 @@ paths:
       tags:
       - invoice-swaps
       summary: Read active invoice swap configuration
-      description: Return supported stablecoin rails, amount limits, shared daily cap, and simulation mode for external invoice swaps.
+      description: Return supported stablecoin rails, amount limits, shared daily cap, and simulation mode for external invoice swaps. The invoice amount must be greater than 0 USD and no more than 250 USD by default. The limits object contains the active minimum and maximum.
       operationId: getInvoiceSwapConfig
       responses:
         '200':
@@ -5446,7 +5446,7 @@ paths:
       tags:
       - invoice-swaps
       summary: Request a fixed output quote to pay an external invoice with KAS
-      description: Price an external stablecoin invoice in KAS with zero KasGate fee. Creates no swap partner order.
+      description: Price an external stablecoin invoice in KAS with zero KasGate fee. Creates no swap partner order. The invoice amount must be greater than 0 USD and no more than 250 USD by default; GET /v1/invoice-swaps/config returns the active limits. Simulated payments require a deposit of at least 5 KAS. Live payments must meet the KAS minimum and maximum of the swap quote.
       operationId: createInvoiceSwapQuote
       requestBody:
         required: true
@@ -5474,7 +5474,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/InvoiceSwapErrorBody'
         '422':
-          description: Invalid rail, amount, address, or request parameter.
+          description: Invalid rail, amount, address, or request parameter. An amount_out_of_range error includes the active limits in message and detail.
           content:
             application/json:
               schema:
@@ -5496,7 +5496,7 @@ paths:
       tags:
       - invoice-swaps
       summary: Create an external invoice payment order from an accepted quote
-      description: Lock a quote into a payment order and return Kaspa deposit instructions and a payment secret.
+      description: Lock a quote into a payment order and return Kaspa deposit instructions and a payment secret. The invoice amount must be greater than 0 USD and no more than 250 USD by default, as reported by GET /v1/invoice-swaps/config.
       operationId: createInvoiceSwapPayment
       parameters:
       - name: Idempotency-Key
@@ -12086,10 +12086,42 @@ components:
           description: Machine readable error code.
         message:
           type: string
-          description: Human readable error message.
+          description: Human readable error message. For amount_out_of_range, includes the active amount limits.
+        detail:
+          $ref: '#/components/schemas/InvoiceSwapAmountLimitDetail'
       required:
       - error
       - message
+      additionalProperties: false
+    InvoiceSwapAmountLimitDetail:
+      type: object
+      description: Active amount limits returned with amount_out_of_range errors. Default maximum invoice payment is 250 USD.
+      properties:
+        min_payment_usd:
+          type: string
+          description: Lower bound in USD. Default is 0.
+        min_payment_usd_exclusive:
+          type: boolean
+          description: When true, the invoice amount must be greater than min_payment_usd.
+        max_payment_usd:
+          type: string
+          description: Maximum invoice amount in USD, inclusive. Default is 250.
+        min_deposit_kas:
+          type: string
+          description: Minimum KAS deposit, when known. Simulated payments require at least 5 KAS.
+        max_deposit_kas:
+          type: string
+          description: Maximum KAS deposit for the current swap quote, when available.
+        daily_recipient_cap_usd:
+          type: string
+          description: Daily USD limit per recipient, returned when a daily limit is exceeded.
+        daily_global_cap_usd:
+          type: string
+          description: Shared daily USD limit, returned when a daily limit is exceeded.
+      required:
+      - min_payment_usd
+      - min_payment_usd_exclusive
+      - max_payment_usd
       additionalProperties: false
     InvoiceSwapRailInfo:
       type: object
@@ -12125,8 +12157,20 @@ components:
       type: object
       description: Active limits and zero fee terms for external invoice swaps.
       properties:
+        min_payment_usd:
+          type: string
+          description: Lower bound for an invoice payment in USD. Default is 0.
+        min_payment_usd_exclusive:
+          type: boolean
+          description: When true, the invoice amount must be greater than min_payment_usd.
         max_payment_usd:
           type: string
+          description: Maximum invoice payment in USD, inclusive. Default is 250.
+        min_deposit_kas:
+          type:
+          - string
+          - 'null'
+          description: Minimum KAS deposit. Simulated payments require at least 5 KAS. Null for live payments, whose minimum and maximum KAS deposits depend on the swap quote and are included in an amount limit error.
         daily_recipient_cap_usd:
           type: string
         daily_global_cap_usd:
@@ -12139,17 +12183,17 @@ components:
           type: integer
         platform_fee_bps:
           type: integer
-        partner_commission_bps:
-          type: integer
       required:
+      - min_payment_usd
+      - min_payment_usd_exclusive
       - max_payment_usd
+      - min_deposit_kas
       - daily_recipient_cap_usd
       - daily_global_cap_usd
       - min_invoice_ttl_seconds
       - max_quote_ttl_seconds
       - send_close_buffer_seconds
       - platform_fee_bps
-      - partner_commission_bps
       additionalProperties: false
     InvoiceSwapConfigResponse:
       type: object

@@ -317,7 +317,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 test("auto.js: zero innerHTML, new data attributes and helpers match the library", () => {
   assert.ok(!/innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(/.test(KASGATE_PAY_AUTO_JS));
-  for (const s of ["data-order-id", "data-invoice-id", "data-sku", "data-items", "Rate lock expired \u2014 refresh quote", "kasgate-pay:itemized-receipt", "tn10_sandbox"]) {
+  for (const s of ["data-order-id", "data-invoice-id", "data-sku", "data-items", "Rate lock expired. Refresh quote", "kasgate-pay:itemized-receipt", "tn10_sandbox"]) {
     assert.ok(KASGATE_PAY_AUTO_JS.includes(s) || KASGATE_PAY_AUTO_JS.includes(s.replace("\u2014", "\\u2014")), s);
   }
   assert.equal(KASGATE_PAY_ITEMIZED_RECEIPT_EVENT, "kasgate-pay:itemized-receipt");
