@@ -5,6 +5,7 @@ import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   HOME_SEO,
+  OG_IMAGE_ALT,
   OG_IMAGE_URL,
   PRIVATE_PATHS,
   PUBLIC_ROUTES,
@@ -232,12 +233,12 @@ test("page metadata helper: canonical, Open Graph and Twitter card with the shar
   assert.equal(m.openGraph?.url, "https://kasgate.app/quickstart");
   assert.equal(m.openGraph?.title, "Quickstart");
   assert.equal(m.openGraph?.description, "Desc");
-  assert.equal(OG_IMAGE_URL, "https://kasgate.app/og.png?v=3");
+  assert.equal(OG_IMAGE_URL, "https://kasgate.app/og.png?v=4");
   assert.deepEqual(m.openGraph?.images, [{ url: OG_IMAGE_URL, width: 1200, height: 630, alt: m.openGraph.images[0].alt }]);
   assert.equal(m.twitter?.card, "summary_large_image");
   assert.equal(m.twitter?.title, "Quickstart");
   assert.equal(m.twitter?.description, "Desc");
-  assert.deepEqual(m.twitter?.images, [OG_IMAGE_URL]);
+  assert.deepEqual(m.twitter?.images, [{ url: OG_IMAGE_URL, alt: OG_IMAGE_ALT }]);
   const t = pageMetadata({ title: "Quickstart", description: "Desc", path: "/quickstart" }, true);
   assert.equal(t.openGraph?.url, "https://testnet.kasgate.app/quickstart");
   const d = pageMetadata({ title: "API Directory", description: "D", path: "/directory", alternates: { types: { "application/json": "/directory/manifest.json" } } }, false);
@@ -782,8 +783,8 @@ function metadataStrings(rel) {
   return [...block.matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((m) => m[1]).filter((t) => !t.startsWith("/") || /\s/.test(t));
 }
 
-test("og.png?v=3 is the shared social image and no og.png?v=2 reference remains in apps/web", () => {
-  assert.equal(OG_IMAGE_URL, "https://kasgate.app/og.png?v=3");
+test("og.png?v=4 is the shared social image and no og.png?v=3 reference remains in apps/web", () => {
+  assert.equal(OG_IMAGE_URL, "https://kasgate.app/og.png?v=4");
   const hits = [];
   for (const file of walkFiles(root)) {
     if (file.endsWith("seo.test.mjs")) continue;
@@ -791,7 +792,7 @@ test("og.png?v=3 is the shared social image and no og.png?v=2 reference remains 
     const text = readFileSync(file, "utf8");
     if (/og\.png\?v=2/.test(text)) hits.push(relative(root, file));
     for (const m of text.matchAll(/og\.png(\?v=\d+)?/g)) {
-      if (m[1] !== "?v=3") hits.push(relative(root, file) + " unversioned or stale: " + m[0]);
+      if (m[1] !== "?v=4") hits.push(relative(root, file) + " unversioned or stale: " + m[0]);
     }
   }
   assert.deepEqual(hits, []);
@@ -827,8 +828,8 @@ test("refreshed Open Graph and Twitter titles and descriptions are dash free and
     for (const text of [m.title.absolute, m.description, m.openGraph.title, m.openGraph.description, m.twitter.title, m.twitter.description]) {
       assert.doesNotMatch(text, dash, "home dash in: " + text);
     }
-    assert.equal(m.openGraph.images[0].url, "https://kasgate.app/og.png?v=3");
-    assert.deepEqual(m.twitter.images, ["https://kasgate.app/og.png?v=3"]);
+    assert.equal(m.openGraph.images[0].url, "https://kasgate.app/og.png?v=4");
+    assert.deepEqual(m.twitter.images, [{ url: "https://kasgate.app/og.png?v=4", alt: OG_IMAGE_ALT }]);
   }
   const pay = metadataStrings("app/pay/page.tsx").join("\n");
   assert.match(pay, /get paid online and in your store/i);
