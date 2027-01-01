@@ -20,6 +20,7 @@ import {
 } from "@/lib/walletless";
 import { MerchantEmailVerifyCard } from "./merchant-email-verify-card";
 import { StepUpModal } from "./step-up-modal";
+import { PayoutHelpLinks } from "./payout-help-links";
 import { ErrorBanner, Field } from "./ui";
 import { WalletProofPanel, type WalletProof } from "./wallet-proof";
 
@@ -254,6 +255,8 @@ export function PayoutSetupPanel({
         }}
       />
 
+      <PayoutHelpLinks label="Need help choosing how you get paid?" />
+
       <div className="grid gap-2 sm:grid-cols-2" role="tablist" aria-label="Payout currency mode">
         <button
           type="button"
@@ -300,7 +303,7 @@ export function PayoutSetupPanel({
           <div className="min-w-0">
             <p className="text-sm font-semibold text-zinc-100">Get paid in KAS</p>
             <p className="mt-0.5 text-xs text-zinc-400">
-              Direct Kaspa Layer 1 settlement for store sales and GateKeeper 402 API endpoints.
+              Receive payouts directly into your Kaspa wallet with no middleman.
             </p>
           </div>
         </button>
@@ -390,9 +393,11 @@ export function PayoutSetupPanel({
 
           <div className="space-y-3">
             <p className="text-xs text-zinc-400">
+              A Kaspa address is the receiving address from your Kaspa wallet, starting with{" "}
+              <code className="font-mono">{ADDRESS_PREFIX}</code>.{" "}
               {merchant.kaspa_address
-                ? `To change your linked Kaspa payout address on ${NETWORK_LABEL}, enter the new address (${ADDRESS_PREFIX}...) and sign a one time ownership message.`
-                : `Link your Kaspa payout address on ${NETWORK_LABEL} (${ADDRESS_PREFIX}...) by signing a one time ownership message. Nothing is spent.`}
+                ? `To update your payout address on ${NETWORK_LABEL}, connect your wallet below or open Advanced: sign a challenge manually to verify ownership. Nothing is spent.`
+                : `Connect your wallet below or open Advanced: sign a challenge manually to verify ownership on ${NETWORK_LABEL}. Nothing is spent.`}
             </p>
             <WalletProofPanel
               purpose="payout_link"
@@ -432,7 +437,8 @@ export function PayoutSetupPanel({
                   <ol className="mt-2 list-decimal space-y-1.5 pl-4 text-xs text-zinc-300">
                     <li>Install Kaspium from the Apple App Store or Google Play.</li>
                     <li>Tap Create New Wallet and write down your recovery words on paper.</li>
-                    <li>Tap Receive, copy your <code className="font-mono text-kas-200">{ADDRESS_PREFIX}...</code> address, and paste it above.</li>
+                    <li>Tap Receive and copy your Kaspa receiving address (starts with <code className="font-mono text-kas-200">{ADDRESS_PREFIX}</code>).</li>
+                    <li>Open <strong>Advanced: sign a challenge manually</strong> above, paste your address, and complete verification.</li>
                   </ol>
                 </div>
 
@@ -441,7 +447,7 @@ export function PayoutSetupPanel({
                   <ol className="mt-2 list-decimal space-y-1.5 pl-4 text-xs text-zinc-300">
                     <li>Install the KasWare extension in Chrome or Brave.</li>
                     <li>Create a new wallet and back up your secret phrase offline.</li>
-                    <li>Click Link address with KasWare above to fill and verify in one click.</li>
+                    <li>Click <strong>Choose wallet</strong> (or <strong>{kaspaRequiresStepUp ? "Verify & link new KasWare address" : "Link address with KasWare"}</strong> if shown) above to connect and verify in one click.</li>
                   </ol>
                 </div>
               </div>

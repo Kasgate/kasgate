@@ -37,6 +37,7 @@ import {
 } from "@/lib/webauthn";
 import { CodeBlock } from "./code-block";
 import { KasGateMark } from "./kasgate-mark";
+import { PayoutHelpLinks } from "./payout-help-links";
 import { ApiKeyReveal } from "./api-key-reveal";
 import { CopyButton } from "./copy-button";
 import { EndpointForm } from "./endpoint-form";
@@ -89,14 +90,20 @@ export function OnboardingWizard({
       <div className="mb-6 flex items-start gap-3" data-product-brand="">
         <KasGateMark className="mt-0.5 h-9 w-auto flex-none" />
         <div className="min-w-0">
-          <h1 className="text-2xl font-semibold text-zinc-100">Get started with KasGate in 60 seconds</h1>
+          <h1 className="text-2xl font-semibold text-zinc-100">
+            {path === "store" ? "Open your store with KasGate" : "Get started with KasGate in 60 seconds"}
+          </h1>
           <p className="mt-1 text-sm text-zinc-400">
-            Choose your path first. Open a store with email and KAS, USDC, or USDT payouts, or list an HTTP 402 pay per call API on {NETWORK_LABEL}.
+            {path === "store"
+              ? "Sign up with your email to create payment links, in person POS QR codes, or online store checkout. You can add how you get paid after signup."
+              : `Choose your path first. Open a store with email and KAS, USDC, or USDT payouts, or list an HTTP 402 pay per call API on ${NETWORK_LABEL}. You can add how you get paid after signup.`}
           </p>
+          <PayoutHelpLinks className="mt-2.5" />
         </div>
       </div>
 
-      {/* Step 0: Choose path first */}
+      {/* Step 0: Choose path first (hidden when arriving directly on the store signup path) */}
+      {initialPath === "store" && path === "store" ? null : (
       <div className="mb-6 grid gap-3 sm:grid-cols-2" role="radiogroup" aria-label="Choose what you are setting up" data-onboarding-path-picker="">
         <button
           type="button"
@@ -131,6 +138,7 @@ export function OnboardingWizard({
           </div>
         </button>
       </div>
+      )}
 
       {path === "api" ? (
         <div className="mb-6 flex flex-col gap-3 rounded-xl border border-kas-500/30 bg-kas-500/5 p-4 sm:flex-row sm:items-center sm:justify-between" data-onboarding-sell-cta="">

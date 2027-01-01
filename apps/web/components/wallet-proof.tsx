@@ -306,7 +306,7 @@ export function WalletProofPanel({ purpose, address, onAddressChange, onProof, p
                 <form onSubmit={submitManual} className={collapseManual ? "mt-4 space-y-4" : "space-y-4 rounded-lg border border-zinc-800/80 bg-zinc-900/40 p-4"}>
         {collapseManual ? null : <p className="text-xs font-medium uppercase tracking-wider text-zinc-400">Or sign a challenge manually</p>}
         {showAddressField ? (
-          <Field htmlFor="wallet-proof-address" label={`Kaspa address (${NETWORK_LABEL})`} hint={`Starts with ${ADDRESS_PREFIX}`}>
+          <Field htmlFor="wallet-proof-address" label={`Kaspa address (${NETWORK_LABEL})`} hint={`The receiving address from your Kaspa wallet, starting with ${ADDRESS_PREFIX}`}>
             <input
               id="wallet-proof-address"
               type="text"
