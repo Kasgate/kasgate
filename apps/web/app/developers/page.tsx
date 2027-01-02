@@ -135,7 +135,7 @@ export default async function DevelopersPage() {
             <p className="text-sm font-medium text-kas-400">Why Kaspa</p>
             <h2 id="why-kaspa-heading" className="mt-2 text-2xl font-semibold text-zinc-100 sm:text-3xl">Built on a network no one controls</h2>
             <p className="mt-3 text-sm leading-relaxed text-zinc-400 sm:text-base">
-              KasGate runs directly on Kaspa, a decentralized proof of work network. There is no company in the middle, including us.
+              KasGate runs directly on Kaspa, a decentralized proof of work network. There is no company holding your payments, including us.
             </p>
           </div>
           <div className="mt-6 grid gap-4 sm:mt-8 sm:grid-cols-3 sm:gap-6">
