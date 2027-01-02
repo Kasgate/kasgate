@@ -456,7 +456,7 @@ export default async function KasGatePayDocsPage() {
           <div className="card min-w-0 p-4">
             <dt className="text-sm font-medium text-zinc-100">What is KAS?</dt>
             <dd className="mt-1 text-sm text-zinc-400">
-              KAS is digital cash on the Kaspa network. It settles in about a second with near zero fees. Buyers pay in KAS, and you can keep KAS or settle automatically into USDC or USDT on supported chains.
+              KAS is the digital currency of Kaspa, a fast public network. Payments confirm within seconds and network fees are a tiny fraction of a cent. Buyers pay in KAS, and you can keep KAS or settle automatically into USDC or USDT on supported chains.
             </dd>
           </div>
           <div className="card min-w-0 p-4">

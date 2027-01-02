@@ -403,7 +403,7 @@ test("Seller FAQ for stores new to crypto on /docs/pay, linked from /pay and /do
   for (const q of ["What is KAS?", "Do I need a crypto wallet to start?", "When do I get paid?", "How do I cash out?"]) {
     assert.ok(faq.includes(q), "seller FAQ missing: " + q);
   }
-  for (const s of ["about a second", "near zero fees", "USDC or USDT", "6 digit email code", "passkey", "one tap sign in", "payout address", "zero custody", "KasGate never holds", "CASH_OUT_KAS_PATH", "BUY_KAS_WITH_CARD_PATH", "/go/sell-kas", "/go/buy-kas", "non custodial third party partner", "new tab"]) {
+  for (const s of ["confirm within seconds", "a tiny fraction of a cent", "USDC or USDT", "6 digit email code", "passkey", "one tap sign in", "payout address", "zero custody", "KasGate never holds", "CASH_OUT_KAS_PATH", "BUY_KAS_WITH_CARD_PATH", "/go/sell-kas", "/go/buy-kas", "non custodial third party partner", "new tab"]) {
     assert.ok(faq.includes(s), "seller FAQ missing: " + s);
   }
   assert.equal((faq.match(/target="_blank"/g) ?? []).length, 2, "cash out and buy links open in a new tab");
