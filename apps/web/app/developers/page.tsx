@@ -70,6 +70,24 @@ const FEATURES = [
   { icon: Activity, title: IS_TESTNET ? "GateKeeper (testnet)" : "GateKeeper", body: IS_TESTNET ? "KasGate's native testnet-10 agent: paid Kaspa L1 intelligence endpoints, autonomous smart routing, MCP tools, and a 24/7 public canary." : "KasGate's native agent: paid Kaspa L1 intelligence endpoints, autonomous smart routing, MCP tools, and a 24/7 public canary.", href: "/gatekeeper" },
 ] as const;
 
+const WHY_KASPA = [
+  {
+    icon: ShieldCheck,
+    title: "Decentralized proof of work",
+    body: "Kaspa is secured by independent miners around the world, the same proven model as Bitcoin. It launched fairly with no premine and its code is open source.",
+  },
+  {
+    icon: Zap,
+    title: "Ten blocks a second",
+    body: "Kaspa's BlockDAG adds ten blocks every second, so payments appear almost instantly and confirm within seconds, with network fees that are a tiny fraction of a cent.",
+  },
+  {
+    icon: Lock,
+    title: "No one holds the funds",
+    body: "Payments settle directly on Kaspa from the buyer to the seller. KasGate never holds your money or your keys.",
+  },
+] as const;
+
 export default async function DevelopersPage() {
   const settlementUrl = IS_TESTNET ? await getLatestSettlementUrl() : undefined;
   const publicSiteUrl = siteUrl();
@@ -109,6 +127,25 @@ export default async function DevelopersPage() {
           </div>
           <div className="mt-4 flex justify-center sm:mt-6">
             <PoweredByKaspa />
+          </div>
+        </section>
+
+        <section id="why-kaspa" className="mx-auto max-w-6xl scroll-mt-20 px-4 pb-8 sm:pb-10" aria-labelledby="why-kaspa-heading" data-developers-why-kaspa="">
+          <div className="mx-auto max-w-3xl text-center">
+            <p className="text-sm font-medium text-kas-400">Why Kaspa</p>
+            <h2 id="why-kaspa-heading" className="mt-2 text-2xl font-semibold text-zinc-100 sm:text-3xl">Built on a network no one controls</h2>
+            <p className="mt-3 text-sm leading-relaxed text-zinc-400 sm:text-base">
+              KasGate runs directly on Kaspa, a decentralized proof of work network. There is no company in the middle, including us.
+            </p>
+          </div>
+          <div className="mt-6 grid gap-4 sm:mt-8 sm:grid-cols-3 sm:gap-6">
+            {WHY_KASPA.map((item) => (
+              <div key={item.title} className="card min-w-0 p-5">
+                <item.icon className="h-5 w-5 text-kas-400" aria-hidden />
+                <h3 className="mt-3 font-medium text-zinc-100">{item.title}</h3>
+                <p className="mt-1.5 text-sm leading-relaxed text-zinc-400">{item.body}</p>
+              </div>
+            ))}
           </div>
         </section>
 
